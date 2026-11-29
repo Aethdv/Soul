@@ -207,8 +207,8 @@ search_params! {
         //               default   min   max
         T (qs_recapture_ply,   4,    2),
         T (qs_see_margin,      4, -100,  100),
-        NT(qs_lazy_margin,   160,   80,  300),
-        NT(qs_lazy_divisor,   16,    1,   64),
+        T(qs_lazy_margin,    160,   80,  300),
+        T(qs_lazy_divisor,    16,    1,   64),
         T (qs_lazy_blend,     50,    0,  100),
         T (qs_standpat_blend, 50,    0,  100),
 
@@ -288,11 +288,11 @@ search_params! {
         T (hist_bonus_mult,      12,    1,   24),
         T (hist_bonus_cap,     2376,  400, 3200),
 
-        //                    default    min    max
-        T (quiet_hist_cap,       8265,  8192, 32000),
-        T (butterfly_hist_cap,  10303,  8192, 32000),
-        T (cont_hist_cap,       11324,  8192, 32000),
-        T (capt_hist_cap,       12190,  8192, 32000),
+        //                    default
+        NT(quiet_hist_cap,       8265),
+        NT(butterfly_hist_cap,  10303),
+        NT(cont_hist_cap,       11324),
+        NT(capt_hist_cap,       12190),
 
         //              default  min  max
         T (tt_age_factor,     2,   0,  16),
