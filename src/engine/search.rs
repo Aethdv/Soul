@@ -938,6 +938,7 @@ impl Worker<'_> {
             && excluded.is_null()
             && depth <= sp.razoring_depth
             && static_eval + sp.razoring_margin * depth < alpha
+            && alpha.abs() < 2000 // near-mate alpha is a forced line qsearch cannot see.
         {
             let score = self.qsearch::<N>(searcher, alpha, beta, ply, None, 0)?;
             if score <= alpha {
