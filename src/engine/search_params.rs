@@ -282,7 +282,7 @@ search_params! {
         T (lmr_tt_cutnode_bonus,      256,    0, 1024),
         T (lmr_tt_pv_bonus,          1024,    0, 2048),
         NT(lmr_retained,                1),
-        T (lmr_non_improving_malus,   384,    0, 1024),
+        T (lmr_non_improving_malus,   512,    0, 1024),
 
         //                  default   min   max
         T (capt_hist_divisor,    39,    4,   64),
