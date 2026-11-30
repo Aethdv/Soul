@@ -1009,8 +1009,9 @@ impl Worker<'_> {
         // ── ProbCut (~4 Elo)
         // If a shallow search clears beta comfortably, the full-depth search likely will too.
         // SEE and qsearch filter captures before the reduced-depth search.
-        let probcut_beta = beta + sp.probcut_margin;
         let probcut_depth = (depth - sp.probcut_reduction).max(1);
+        // In an improving position, a capture clearing a smaller margin is more credible.
+        let probcut_beta = beta + sp.probcut_margin - sp.probcut_improving_margin * improving as i32;
         let tt_blocks_probcut = tt_probe.depth >= probcut_depth
             && matches!(tt_probe.bound, tt::Bound::Upper | tt::Bound::Exact)
             && tt_probe.score < probcut_beta;
