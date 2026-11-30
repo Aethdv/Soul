@@ -229,7 +229,7 @@ search_params! {
         //                        default  min  max
         T (probcut_depth_min,          10,   3,  16),
         T (probcut_margin,            227,  50),
-        T (probcut_improving_margin,   60,   0, 200),
+        T (probcut_improving_margin,   40,   0, 200),
         T (probcut_reduction,           5,   1,   8),
         T (probcut_blend,               0,   0, 100),
 
