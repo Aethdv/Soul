@@ -1237,6 +1237,9 @@ impl Worker<'_> {
                     // PV and former-PV nodes still contend for the main line, so reduce it less.
                     r -= sp.lmr_tt_pv_bonus * tt_pv as i32;
 
+                    // Non-improving positions make later quiets less promising, so reduce them more.
+                    r += (!improving as i32) * sp.lmr_non_improving_malus;
+
                     if cut_node {
                         // At a cut node, later moves are less likely to find the cutoff, so reduce them more.
                         r += sp.lmr_cutnode_malus;
