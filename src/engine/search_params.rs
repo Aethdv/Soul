@@ -226,11 +226,12 @@ search_params! {
         T (rfp_quad_margin,   2),
         T (rfp_blend,        50,   0, 100),
 
-        //                  default  min  max
-        T (probcut_depth_min,    10,   3,  16),
-        T (probcut_margin,      227,  50),
-        T (probcut_reduction,     5,   1,   8),
-        T (probcut_blend,         0,   0, 100),
+        //                        default  min  max
+        T (probcut_depth_min,          10,   3,  16),
+        T (probcut_margin,            227,  50),
+        T (probcut_improving_margin,   60,   0, 200),
+        T (probcut_reduction,           5,   1,   8),
+        T (probcut_blend,               0,   0, 100),
 
         //                  default  min   max
         T (nmp_min_depth,         3,   2,    6),
