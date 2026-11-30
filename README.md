@@ -26,10 +26,10 @@ Self-estimated ratings are calibrated via head-to-head matches against [Stash](<
 | v0.1.0  |   ~1660   |      -     |        -       |         -        |       -      |
 
 [bullet]: https://cope-chess.live/ratings/all-round-bullet
-[rapid]: https://cope-chess.live/ratings/all-round-rapid
-[dfrc]: https://cope-chess.live/ratings/dfrc-all-round-rapid
+[rapid]:  https://cope-chess.live/ratings/all-round-rapid
+[dfrc]:   https://cope-chess.live/ratings/dfrc-all-round-rapid
 
-## <img src="assets/rocket.gif" alt="Rocket" width="20" height="20" /> Quick Start
+## <img src="assets/rocket.gif" alt="Rocket" width="26" height="26" /> Quick Start
 
 You will need `rustup` and `make`, plus `cargo-pgo` to compile PGO-optimized binary.\
 The nightly version specified in `rust-toolchain.toml` will be installed automatically by `rustup` on first build.
@@ -54,7 +54,7 @@ make avx2
 Soul supports the following UCI options (with equivalents exposed under XBoard where applicable):
 
 |       Option       | Default |                                   Description                                     |
-| :--- | :---: | :--- |
+|:-------------------|:-------:|:----------------------------------------------------------------------------------|
 | `Hash`             | 16      | Transposition table size in MB                                                    |
 | `Threads`          | 1       | Number of search threads                                                          |
 | `Overhead`         | 10      | Move-time overhead buffer in ms                                                   |
@@ -62,7 +62,7 @@ Soul supports the following UCI options (with equivalents exposed under XBoard w
 | `UCI_ShowWDL`      | false   | Show Win/Draw/Loss estimates (Stockfish coefficients; inaccurate on Soul's scale) |
 | `UCI_Chess960`     | false   | Enable Fischer Random Chess mode                                                  |
 
-## <img src="assets/tetoplush.png" alt="TetoPlushie" width="22" height="22" /> License
+## <img src="assets/tetoplush.png" alt="TetoPlushie" width="32" height="32" /> License
 
 AGPL-3.0-or-later. See [LICENSE](LICENSE) for details.
 
@@ -87,6 +87,6 @@ TL;DR:
 
 In no particular order.
 
-<img src="assets/gemheartgreen.gif" alt="GemHeartGreen" width="16" height="16" /> [Lofty](https://github.com/yukarichess): the author of [Yukari](https://github.com/yukarichess/Yukari), for being a patient and understanding friend. Also helped me understand XBoard.\
-<img src="assets/gemheartpink.gif" alt="GemHeartPink" width="16" height="16" /> [Lily](https://github.com/87flowers): the author of [Rose](https://github.com/87flowers/Rose) and co-author of [Clockwork](https://github.com/official-clockwork/Clockwork), for always getting me. Check her [ByteBoard Attack Tables](<https://87flowers.com/byteboard-attack-tables-1/>) blog!\
-<img src="assets/gemheartcyan.gif" alt="GemHeartCyan" width="16" height="16" /> [Styx](https://github.com/styxdoto): the co-author of [Reckless](https://github.com/codedeliveryservice/Reckless), for the help and sanity checks early on.
+<img src="assets/gemheartgreen.gif" alt="GemHeartGreen" width="18" height="18" /> [Lofty](https://github.com/yukarichess): the author of [Yukari](https://github.com/yukarichess/Yukari), for being a patient and understanding friend. Also helped me understand XBoard.\
+<img src="assets/gemheartpink.gif" alt="GemHeartPink" width="18" height="18" /> [Lily](https://github.com/87flowers): the author of [Rose](https://github.com/87flowers/Rose) and co-author of [Clockwork](https://github.com/official-clockwork/Clockwork), for always getting me. Check her [ByteBoard Attack Tables](<https://87flowers.com/byteboard-attack-tables-1/>) blog!\
+<img src="assets/gemheartcyan.gif" alt="GemHeartCyan" width="18" height="18" /> [Styx](https://github.com/styxdoto): the co-author of [Reckless](https://github.com/codedeliveryservice/Reckless), for the help and sanity checks early on.
