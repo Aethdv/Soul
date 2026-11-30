@@ -42,7 +42,7 @@ make avx2-bmi2
 make avx2
 ```
 
-## 🎮 Configuration (UCI / XBoard Options)
+## 🎮 Configuration
 
 Soul supports the following UCI options (with equivalents exposed under XBoard where applicable):
 
