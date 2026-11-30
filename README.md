@@ -1,4 +1,7 @@
-# <img src="assets/tetosing.png" alt="TetoSing" width="32" height="32" /> Soul
+<h1 align="center">
+  <img src="assets/tetosing.png" alt="TetoSing" width="48" height="48" align="absmiddle" />
+  Soul
+</h1>
 
 Soul is a contemporary alpha-beta chess engine written in Rust with a hand-crafted evaluation (HCE),
 and the first engine built on [XorBoard](<https://aethdv.com/posts/xorboard/>).
@@ -13,14 +16,18 @@ Official ratings from [COPE Chess](<https://cope-chess.live/engines/soul>).\
 Ranks shift over time and reflect the lists at the time of writing.\
 Self-estimated ratings are calibrated via head-to-head matches against [Stash](<https://gitlab.com/mhouppin/stash-bot>).
 
-| Version | Self-est. |     HCE    |   Rapid    |   Bullet   |    DFRC    |
-| :---: | :---: | :---: | :---: | :---: | :---: |
-| v0.6.0  | ~3141     | 2967 (#18) | 3169 (#81) | 3018 (#99) | 3008 (#54) |
-| v0.5.0  | ~2946     |      -     |      -     |      -     |      -     |
-| v0.4.0  | ~2782     |      -     |      -     |      -     |      -     |
-| v0.3.0  | ~2490     |      -     |      -     |      -     |      -     |
-| v0.2.0  | ~2275     |      -     |      -     |      -     |      -     |
-| v0.1.0  | ~1660     |      -     |      -     |      -     |      -     |
+| Version | Self-est. | [HCE](hce) | [Rapid](rapid) | [Bullet](bullet) | [DFRC](dfrc) |
+|:-------:|:---------:|:----------:|:--------------:|:----------------:|:------------:|
+| v0.6.0  |   ~3141   | 2967 (#18) |   3169 (#81)   |     3018 (#99)   |  3008 (#54)  |
+| v0.5.0  |   ~2946   |      -     |        -       |         -        |       -      |
+| v0.4.0  |   ~2782   |      -     |        -       |         -        |       -      |
+| v0.3.0  |   ~2490   |      -     |        -       |         -        |       -      |
+| v0.2.0  |   ~2275   |      -     |        -       |         -        |       -      |
+| v0.1.0  |   ~1660   |      -     |        -       |         -        |       -      |
+
+[bullet]: https://cope-chess.live/ratings/all-round-bullet
+[rapid]: https://cope-chess.live/ratings/all-round-rapid
+[dfrc]: https://cope-chess.live/ratings/dfrc-all-round-rapid
 
 ## <img src="assets/rocket.gif" alt="Rocket" width="20" height="20" /> Quick Start
 
