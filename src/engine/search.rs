@@ -1170,7 +1170,7 @@ impl Worker<'_> {
                     && !mv.is_tactical()
                     && !N::PV
                     && depth <= sp.lmp_depth
-                    && res.move_count as i32 >= sp.lmp_base + lmp_scale * depth * depth / 100
+                    && res.move_count as i32 >= sp.lmp_base + lmp_scale * depth * depth / 100 + (improving as i32)
                 {
                     picker.skip_quiets();
                     continue;
