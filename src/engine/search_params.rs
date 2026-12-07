@@ -235,6 +235,7 @@ search_params! {
         //                  default  min   max
         T (nmp_min_depth,         3,   2,    6),
         T (nmp_margin,           33,   0,  100),
+        T (nmp_improving_split,  15,   0,   50),
         T (nmp_base_r,            4,   1,    6),
         T (nmp_depth_divisor,     5,   1,   14),
         T (nmp_eval_divisor,    237,   1,  320),

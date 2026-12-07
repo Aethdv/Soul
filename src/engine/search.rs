@@ -950,13 +950,16 @@ impl Worker<'_> {
         // Give the opponent a free move. If we still beat beta,
         // assume a legal move can do the same and skip the full search.
         // With only pawns left, passing can be better than moving. That's zugzwang.
+        //
+        // A rising eval makes the opponent's free move less likely to refute the null move,
+        // so improving nodes get the smaller margin.
         if !in_check
             && !N::PV
             && excluded.is_null()
             && !self.stack[ply].is_null
             && !self.is_nmp_verif
             && depth >= sp.nmp_min_depth
-            && tt_clamped_eval - sp.nmp_margin >= beta
+            && tt_clamped_eval - sp.nmp_margin + sp.nmp_improving_split * (2 * improving as i32 - 1) >= beta
             && self.pos.has_non_pawn_material(self.pos.stm)
         {
             let eval_r = ((tt_clamped_eval - beta) / sp.nmp_eval_divisor).min(sp.nmp_eval_max);
