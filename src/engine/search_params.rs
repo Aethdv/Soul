@@ -234,8 +234,8 @@ search_params! {
 
         //                  default  min   max
         T (nmp_min_depth,         3,   2,    6),
-        T (nmp_base_margin,     193,  50,  400),
-        T (nmp_margin_decay,     18,   5,   40),
+        T (nmp_base_margin,     140,  50,  400),
+        T (nmp_margin_decay,     15,   5,   40),
         T (nmp_margin,           33,   0,  100),
         T (nmp_base_r,            4,   1,    6),
         T (nmp_depth_divisor,     5,   1,   14),
