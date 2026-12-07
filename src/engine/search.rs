@@ -956,7 +956,7 @@ impl Worker<'_> {
             && !self.stack[ply].is_null
             && !self.is_nmp_verif
             && depth >= sp.nmp_min_depth
-            && tt_clamped_eval >= beta
+            && tt_clamped_eval - sp.nmp_margin >= beta
             && self.pos.has_non_pawn_material(self.pos.stm)
         {
             let eval_r = ((tt_clamped_eval - beta) / sp.nmp_eval_divisor).min(sp.nmp_eval_max);
