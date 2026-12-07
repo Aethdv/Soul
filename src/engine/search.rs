@@ -950,13 +950,14 @@ impl Worker<'_> {
         // Give the opponent a free move. If we still beat beta,
         // assume a legal move can do the same and skip the full search.
         // With only pawns left, passing can be better than moving. That's zugzwang.
+        let beta_margin = (sp.nmp_base_margin - sp.nmp_margin_decay * depth).max(sp.nmp_margin);
         if !in_check
             && !N::PV
             && excluded.is_null()
             && !self.stack[ply].is_null
             && !self.is_nmp_verif
             && depth >= sp.nmp_min_depth
-            && tt_clamped_eval - sp.nmp_margin >= beta
+            && tt_clamped_eval - beta_margin >= beta
             && self.pos.has_non_pawn_material(self.pos.stm)
         {
             let eval_r = ((tt_clamped_eval - beta) / sp.nmp_eval_divisor).min(sp.nmp_eval_max);
