@@ -952,6 +952,7 @@ impl Worker<'_> {
         // With only pawns left, passing can be better than moving. That's zugzwang.
         if !in_check
             && !N::PV
+            && cut_node
             && excluded.is_null()
             && !self.stack[ply].is_null
             && !self.is_nmp_verif
