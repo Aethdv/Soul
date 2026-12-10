@@ -1291,6 +1291,10 @@ impl Worker<'_> {
                         // Mate distances are unreliable with that move excluded, therefore return
                         // beta for mates and the score itself otherwise.
                         return Ok(if is_mate(sing_score) { beta } else { sing_score });
+                    } else if tt_probe.score >= beta {
+                        // ── Negative Extensions
+                        // The TT move isn't singular and we still expect a cutoff here, so reduce it.
+                        extension = -sp.singext_negative;
                     }
                 }
 
