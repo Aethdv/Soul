@@ -7,7 +7,7 @@ use crate::{
             attacks::{Pins, all_attackers_to},
             bitboard::{atk_bishop, atk_rook, line_bb},
         },
-        defs::{Color, PieceType},
+        defs::{Bitboard, Color, PieceType, Square},
         moves::Move,
     },
     engine::search_params::SearchParams,
@@ -47,6 +47,49 @@ pub(crate) fn see_ge(pos: &Position, mv: Move, threshold: i32, pins: &Pins, valu
         (values[pos.piece_at(to)], pos.piece_at(from))
     };
 
+    see_exchange(pos, to, pos.color_at(from), gain, attacker, threshold, pins, values, || {
+        // Vacating from and, for en passant, the captured pawn's square can reveal sliders.
+        // Clearing to keeps occ free of any piece captured there.
+        let mut occ = (pos.occ ^ from.bitboard()) & !to.bitboard();
+        if mv.is_en_passant() {
+            occ ^= (to ^ 8).bitboard();
+        }
+        occ
+    })
+}
+
+/// Post-move [`see_ge`]; `pins` must come from before `mv`.
+#[must_use]
+pub(crate) fn see_ge_after(pos: &Position, mv: Move, captured: PieceType, threshold: i32, pins: &Pins, values: &[i32; 8]) -> bool {
+    if mv.is_castling() {
+        return threshold <= 0;
+    }
+
+    let to = mv.to();
+    let attacker = pos.piece_at(to);
+    let gain = if mv.is_en_passant() {
+        values[PieceType::Pawn]
+    } else if let Some(promo) = mv.promo() {
+        values[captured] + values[promo] - values[PieceType::Pawn]
+    } else {
+        values[captured]
+    };
+
+    see_exchange(pos, to, pos.stm.opposite(), gain, attacker, threshold, pins, values, || pos.occ & !to.bitboard())
+}
+
+#[inline(always)]
+fn see_exchange(
+    pos: &Position,
+    to: Square,
+    mut stm: Color,
+    gain: i32,
+    attacker: PieceType,
+    threshold: i32,
+    pins: &Pins,
+    values: &[i32; 8],
+    initial_occ: impl FnOnce() -> Bitboard,
+) -> bool {
     let mut balance = gain - threshold;
     if balance < 0 {
         return false; // even without a recapture, the move falls short of threshold.
@@ -57,12 +100,7 @@ pub(crate) fn see_ge(pos: &Position, mv: Move, threshold: i32, pins: &Pins, valu
         return true; // even if the attacker is lost for nothing, the move still clears threshold.
     }
 
-    // Vacating from and, for en passant, the captured pawn's square can reveal sliders.
-    // Clearing to keeps occ free of any piece captured there.
-    let mut occ = (pos.occ ^ from.bitboard()) & !to.bitboard();
-    if mv.is_en_passant() {
-        occ ^= (to ^ 8).bitboard();
-    }
+    let mut occ = initial_occ();
 
     let excluded = [
         pins.pinned(Color::White) & !line_bb(pins.king(Color::White), to),
@@ -74,7 +112,6 @@ pub(crate) fn see_ge(pos: &Position, mv: Move, threshold: i32, pins: &Pins, valu
     let diag = pos.role_bb[PieceType::Bishop] | pos.role_bb[PieceType::Queen];
     let orth = pos.role_bb[PieceType::Rook] | pos.role_bb[PieceType::Queen];
 
-    let mut stm = pos.color_at(from);
     let mut flipped = false;
 
     loop {

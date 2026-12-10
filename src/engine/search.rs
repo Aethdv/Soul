@@ -32,7 +32,7 @@ use crate::{
         movegen::{gen_legal_moves, is_legal},
         movepicker::MovePicker,
         search_params::*,
-        see::{self, see_ge},
+        see::{self, see_ge, see_ge_after},
         tm::{Iteration, TimeManager},
         tt,
         tt::{TranspositionTable, TtData},
@@ -157,6 +157,7 @@ struct Stack {
     moved_to:      Square,
     static_eval:   i32,
     is_null:       bool,
+    safe_check:    bool,
     /// Cutoffs at this ply since the grandparent was entered, used by the parent's LMR.
     cutoff_count:  i32,
     /// TT move excluded during singular verification.
@@ -362,6 +363,7 @@ impl Default for Stack {
             moved_to:      Square(0),
             static_eval:   tt::SCORE_NONE,
             is_null:       false,
+            safe_check:    false,
             cutoff_count:  0,
             excluded:      Move::null(),
         }
@@ -792,7 +794,7 @@ impl Worker<'_> {
     fn negamax<N: NodeType>(
         &mut self,
         searcher: &mut Searcher,
-        depth: i32,
+        mut depth: i32,
         alpha: i32,
         beta: i32,
         ply: usize,
@@ -873,7 +875,9 @@ impl Worker<'_> {
 
         // ── Check Extension (~11 Elo)
         // A check can lead straight into a tactic, so search the evasion too.
-        let mut depth = if in_check && ply < 2 * searcher.iter_depth as usize { depth + 1 } else { depth };
+        if in_check && ply < 2 * searcher.iter_depth as usize && (ply == 0 || self.stack[ply - 1].safe_check) {
+            depth += 1;
+        }
 
         // ── Static Eval
         // A score for the position without searching moves, used by pruning.
@@ -1041,8 +1045,10 @@ impl Worker<'_> {
 
                 let qscore = self.qsearch::<NonPvNode>(searcher, -probcut_beta, -probcut_beta + 1, ply + 1, Some(mv.to()), 0);
                 let value = match qscore {
-                    Ok(v) if -v >= probcut_beta => self
-                        .negamax::<NonPvNode>(
+                    Ok(v) if -v >= probcut_beta => {
+                        let post_checkers = self.xb_checkers();
+                        self.stack[ply].safe_check = self.is_safe_check(searcher, mv, undo.state.captured, post_checkers, &pins);
+                        self.negamax::<NonPvNode>(
                             searcher,
                             probcut_depth,
                             -probcut_beta,
@@ -1051,7 +1057,8 @@ impl Worker<'_> {
                             last_critical_ply,
                             !cut_node,
                         )
-                        .map(|x| -x),
+                        .map(|x| -x)
+                    },
 
                     Ok(v) => Ok(-v),
                     Err(e) => Err(e),
@@ -1099,6 +1106,7 @@ impl Worker<'_> {
                 let nodes_before = searcher.nodes;
                 self.search_move::<N>(
                     searcher,
+                    &pins,
                     mv,
                     depth,
                     &mut res,
@@ -1296,7 +1304,7 @@ impl Worker<'_> {
                 }
 
                 self.search_move::<N>(
-                    searcher, mv, depth, &mut res, beta, ply, last_critical_ply, None, reduction, extension, cut_node,
+                    searcher, &pins, mv, depth, &mut res, beta, ply, last_critical_ply, None, reduction, extension, cut_node,
                 )?;
 
                 if likely(res.alpha >= beta) {
@@ -1490,11 +1498,19 @@ impl Worker<'_> {
         }
     }
 
+    #[inline]
+    fn is_safe_check(&self, searcher: &Searcher, mv: Move, captured: PieceType, checkers: Bitboard, pins: &Pins) -> bool {
+        checkers.is_not_empty()
+            && ((checkers & !mv.to().bitboard()).is_not_empty()
+                || see_ge_after(&self.pos, mv, captured, 0, pins, &searcher.cfg.see_values))
+    }
+
     /// `mv` must be legal. Root moves come from `gen_legal_moves`;
     /// interior moves pass `is_legal` before reaching this function.
     fn search_move<N: NodeType>(
         &mut self,
         searcher: &mut Searcher,
+        pins: &Pins,
         mv: Move,
         depth: i32,
         res: &mut MoveResult,
@@ -1512,9 +1528,12 @@ impl Worker<'_> {
         let undo = self.push_move(&mut searcher.zobrist_trail, mv);
         searcher.tt.prefetch(self.pos.hash);
 
+        let checkers = self.xb_checkers();
+        self.stack[ply].safe_check = self.is_safe_check(searcher, mv, undo.state.captured, checkers, pins);
+
         // ── Gives-Check LMR Adjustment (~4 Elo)
         // A checking move forces a reply, so reduce it less.
-        if self.xb_checkers().is_not_empty() {
+        if checkers.is_not_empty() {
             reduction = (reduction - sp.lmr_check_bonus).max(0);
         }
 
