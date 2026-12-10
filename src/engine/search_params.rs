@@ -242,12 +242,13 @@ search_params! {
         NT(nmp_ply_offset,        1),
         T (nmp_verif_min_depth,  16,   6,   24),
 
-        //                   default  min   max
-        T (singext_min_depth,      5,   4,   16),
-        T (singext_margin,         1,   1),
-        T (singext_tt_depth,       3,   1,    6),
-        T (singext_depth_div,      4,   1,    8),
-        T (singext_double_margin, 65,   0,  100),
+        //                    default  min   max
+        T (singext_min_depth,       5,   4,   16),
+        T (singext_margin,          1,   1),
+        T (singext_tt_depth,        3,   1,    6),
+        T (singext_depth_div,       4,   1,    8),
+        T (singext_double_margin,  65,   0,  100),
+        T (singext_triple_margin, 120,   0),
 
         //           default  min  max
         T (iir_depth,      5,   2,  8),

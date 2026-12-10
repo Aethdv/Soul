@@ -1285,6 +1285,9 @@ impl Worker<'_> {
                         if sing_score < sing_beta - sp.singext_double_margin {
                             extension = 2; // ~3 Elo
                         }
+                        if sing_score < sing_beta - sp.singext_triple_margin {
+                            extension = 3;
+                        }
                     } else if sing_score >= beta {
                         // ── Multicut (~15 Elo)
                         // The search still clears beta without the TT move, so this is a multicut.
