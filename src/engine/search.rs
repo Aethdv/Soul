@@ -1160,6 +1160,7 @@ impl Worker<'_> {
                     let futility_value = static_eval + sp.fp_margin * depth;
                     if futility_value <= res.alpha {
                         res.best_eval = res.best_eval.max(futility_value);
+                        picker.skip_quiets();
                         continue;
                     }
                 }
