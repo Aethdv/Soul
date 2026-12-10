@@ -1135,6 +1135,7 @@ impl Worker<'_> {
             self.xb_snapshot(ply);
 
             let lmp_scale = (sp.lmp_scale + if improving { sp.lmp_imp } else { -sp.lmp_imp }).max(0);
+            let max_r_ply = (depth - sp.lmr_retained).max(0);
 
             while let Some(mv) = picker.next(&self.pos, self.xb_rows(), self.history) {
                 if !is_legal(&self.pos, mv, ksq, pinned, checkers, opp) {
@@ -1154,12 +1155,18 @@ impl Worker<'_> {
                     appended_quiet = true;
                 }
 
+                let base_r = if !in_check && !mv.is_tactical() && res.move_count >= 1 && depth >= sp.lmr_min_depth {
+                    searcher.cfg.lmr(depth, res.move_count + 1)
+                } else {
+                    0
+                };
+
                 // ── Futility Pruning (~10 Elo)
-                // At shallow depth, skip quiet moves whose eval is too low to raise alpha.
-                if !in_check && !mv.is_tactical() && !N::PV && res.move_count >= 1 && depth <= sp.fp_depth {
-                    let futility_value = static_eval + sp.fp_margin * depth;
-                    if futility_value <= res.alpha {
-                        res.best_eval = res.best_eval.max(futility_value);
+                // At shallow reduced depth, skip quiet moves whose eval is too low to raise alpha.
+                if !in_check && !mv.is_tactical() && !N::PV && res.move_count >= 1 {
+                    let lmr_depth = depth - (base_r / LMR_SCALE).clamp(0, max_r_ply);
+                    let futility_value = static_eval + sp.fp_margin * lmr_depth;
+                    if lmr_depth <= sp.fp_depth && futility_value <= res.alpha {
                         picker.skip_quiets();
                         continue;
                     }
@@ -1215,7 +1222,7 @@ impl Worker<'_> {
                 // Later quiets are less likely to beat alpha, so scout them at reduced depth.
                 // A reduced scout that beats alpha gets a full-depth re-search.
                 let reduction = if depth >= sp.lmr_min_depth && res.move_count >= 1 && !mv.is_tactical() && !in_check {
-                    let mut r = searcher.cfg.lmr(depth, res.move_count + 1);
+                    let mut r = base_r;
                     let pt = self.pos.expect_piece_at(mv.from());
                     let hist = self
                         .history
@@ -1249,7 +1256,7 @@ impl Worker<'_> {
                         r -= sp.lmr_tt_cutnode_bonus * (tt_probe.depth >= depth) as i32;
                     }
 
-                    let max_r = (depth - sp.lmr_retained).max(0) * LMR_SCALE;
+                    let max_r = max_r_ply * LMR_SCALE;
                     // History gives promising moves more depth and poor ones less.
                     (r - hist / sp.lmr_hist_div).clamp(0, max_r) / LMR_SCALE
                 } else {
