@@ -64,10 +64,11 @@ pub(crate) fn see_ge(pos: &Position, mv: Move, threshold: i32, pins: &Pins, valu
         occ ^= (to ^ 8).bitboard();
     }
 
-    let excluded = [
-        pins.pinned(Color::White) & !line_bb(pins.king(Color::White), to),
-        pins.pinned(Color::Black) & !line_bb(pins.king(Color::Black), to),
-    ];
+    let excluded_for = |c| {
+        let p = pins.pinned(c);
+        if p.is_empty() { p } else { p & !line_bb(pins.king(c), to) }
+    };
+    let excluded = [excluded_for(Color::White), excluded_for(Color::Black)];
 
     let mut attackers = all_attackers_to(pos, to, occ) & occ;
 
