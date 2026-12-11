@@ -96,6 +96,13 @@ pub(crate) fn see_ge(pos: &Position, mv: Move, threshold: i32, pins: &Pins, valu
             return if opp_attackers.is_not_empty() { !flipped } else { flipped };
         };
 
+        // Flip the balance for the next side's perspective. Ties favor the
+        // original mover, so the cutoff alternates between < 0 and <= 0.
+        balance = values[lva] - balance;
+        if balance < i32::from(flipped) {
+            return flipped;
+        }
+
         occ ^= lva_sq.bitboard();
 
         // Removing the attacker can uncover a slider behind it.
@@ -113,13 +120,6 @@ pub(crate) fn see_ge(pos: &Position, mv: Move, threshold: i32, pins: &Pins, valu
             _ => {},
         }
         attackers &= occ;
-
-        // Flip the balance for the next side's perspective. Ties favor the
-        // original mover, so the cutoff alternates between < 0 and <= 0.
-        balance = values[lva] - balance;
-        if balance < i32::from(flipped) {
-            return flipped;
-        }
 
         flipped = !flipped;
     }
