@@ -12,7 +12,7 @@
 //!   `NT(name, default, min, max)`       frozen; explicit bounds, auto step
 //!
 //! Omitted bounds use `min = 0`, `max = |default| + |default|/2 + 10`.
-//! Step is `(max - min)/20`, with a minimum of 1.
+//! Step is `(max - min)/20`, with a minimum of 0.5.
 //!
 //! Search reads each value from its own [`SearchParams`]. A tunable entry is
 //! advertised as a UCI spin option and settable by name; a frozen one is neither,
@@ -23,7 +23,7 @@ pub(crate) struct ParamDef {
     pub(crate) name:    &'static str,
     pub(crate) min:     i32,
     pub(crate) max:     i32,
-    pub(crate) step:    i32,
+    pub(crate) step:    f64,
     pub(crate) default: i32,
     pub(crate) frozen:  bool,
 }
@@ -39,7 +39,7 @@ pub(crate) const fn auto_max(default: i32) -> i32 {
     abs_d + 10 + abs_d / 2
 }
 
-const fn auto_step(range: i32) -> i32 { (range / 20).max(1) }
+const fn auto_step(range: i32) -> f64 { (range as f64 / 20.0).max(0.5) }
 
 pub(crate) fn spsa_table() -> String {
     tunable_param_defs()
