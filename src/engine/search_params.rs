@@ -145,29 +145,29 @@ search_params! {
         NT(vol_queen,   13),
         NT(vol_king,     0),
 
-        T (mtg_opening,      80,  20, 120),
-        T (mtg_endgame,      40,  10,  80),
-        T (tm_iter_scale,   200, 100, 400),
+        T (mtg_opening,      75,  20, 120),
+        T (mtg_endgame,      33,  10,  80),
+        T (tm_iter_scale,   216, 100, 400),
         T (tm_single_root,    5,   1,  50),
 
         //  TM budget, values ·100 (tm_sd_ramp ·1000)
-        T (tm_hard_mult,       500, 200, 900),
+        T (tm_hard_mult,       512, 200, 900),
         T (tm_hard_clock_cap,   95,  50, 100),
-        T (tm_sd_base,          50,  20,  80),
+        T (tm_sd_base,          48,  20,  80),
         T (tm_sd_ramp,           1,   0,  10),
-        T (tm_sd_cap,           80,  50,  95),
-        T (tm_soft_inc,         80,  40, 100),
+        T (tm_sd_cap,           79,  50,  95),
+        T (tm_soft_inc,         79,  40, 100),
 
         //                 default  min  max
         T (score_drop_depth,     5,   2,  12),
-        T (score_swing_scale,  100,  10, 160),
+        T (score_swing_scale,  108,  10, 160),
 
         T (effort_depth,     5,   2,  12),
-        T (effort_base,    270, 150, 400),
-        T (effort_scale,   220, 100, 350),
-        T (effort_floor,    56,  20, 100),
-        T (bm_inst_scale,  220,   0, 340),
-        T (bm_inst_decay,   50,   0, 100),  // per-iteration decay, ·100
+        T (effort_base,    269, 150, 400),
+        T (effort_scale,   206, 100, 350),
+        T (effort_floor,    63,  20, 100),
+        T (bm_inst_scale,  228,   0, 340),
+        T (bm_inst_decay,   47,   0, 100),  // per-iteration decay, ·100
 
         //                default  min   max
         NT(mvvlva_ep,         100,  60,  150),
@@ -185,59 +185,59 @@ search_params! {
         NT(mvvlva_a_king,       0),
 
         //                  default   min
-        T (see_value_pawn,       93,   50),
-        T (see_value_knight,    381,  250),
-        T (see_value_bishop,    431,  250),
-        T (see_value_rook,      541,  400),
-        T (see_value_queen,    1119,  800),
+        T (see_value_pawn,       89,   50),
+        T (see_value_knight,    372,  250),
+        T (see_value_bishop,    439,  250),
+        T (see_value_rook,      537,  400),
+        T (see_value_queen,    1109,  800),
         T (see_quiet_depth,       8,    4,   14),
-        T (see_capture_margin,   50,    1),
-        T (see_quiet_margin,     37,    1),
+        T (see_capture_margin,   49,    1),
+        T (see_quiet_margin,     35,    1),
 
         //                  default  min   max
-        T (good_capture_margin, 182,   0,  300),
+        T (good_capture_margin, 175,   0,  300),
 
         //                default  min   max
         T (asp_depth,           5,   1,    6),
         T (asp_initial,        18,   1,   32),
         T (asp_widen_div,       4,   1,   14),
-        T (asp_narrow,         50,   0,  100),
+        T (asp_narrow,         51,   0,  100),
         T (asp_reduction_max,   3,   0,    5),
 
         //                default   min   max
         T (qs_recapture_ply,    4,    2),
-        T (qs_see_margin,       4, -100,  100),
-        T (qs_lazy_margin,    160,   80,  300),
+        T (qs_see_margin,      13, -100,  100),
+        T (qs_lazy_margin,    161,   80,  300),
         T (qs_lazy_divisor,    16,    1,   64),
-        T (qs_lazy_blend,      50,    0,  100),
-        T (qs_standpat_blend,  50,    0,  100),
+        T (qs_lazy_blend,      54,    0,  100),
+        T (qs_standpat_blend,  41,    0,  100),
 
         //           default  min
-        T (delta_margin, 279,  50),
+        T (delta_margin, 296,  50),
 
         //              default  min  max
         T (razoring_depth,    1,   1,   8),
-        T (razoring_margin, 254,  50),
+        T (razoring_margin, 237,  50),
 
         //              default  min  max
         T (rfp_depth,         9,   4,  20),
-        T (rfp_margin,       45,  15),
-        T (rfp_base_margin,  32),
+        T (rfp_margin,       47,  15),
+        T (rfp_base_margin,  33),
         T (rfp_quad_margin,   2),
-        T (rfp_blend,        50,   0, 100),
+        T (rfp_blend,        43,   0, 100),
 
         //                  default  min  max
         T (probcut_depth_min,    10,   3,  16),
-        T (probcut_margin,      227,  50),
+        T (probcut_margin,      211,  50),
         T (probcut_reduction,     5,   1,   8),
-        T (probcut_blend,         0,   0, 100),
+        T (probcut_blend,         5,   0, 100),
 
         //                  default  min   max
         T (nmp_min_depth,         3,   2,    6),
-        T (nmp_margin,           33,   0,  100),
+        T (nmp_margin,           38,   0,  100),
         T (nmp_base_r,            4,   1,    6),
         T (nmp_depth_divisor,     5,   1,   14),
-        T (nmp_eval_divisor,    237,   1,  320),
+        T (nmp_eval_divisor,    211,   1,  320),
         T (nmp_eval_max,          4,   1,    6),
         NT(nmp_ply_offset,        1),
         T (nmp_verif_min_depth,  16,   6,   24),
@@ -246,8 +246,8 @@ search_params! {
         T (singext_min_depth,      5,   4,   16),
         T (singext_margin,         1,   1),
         T (singext_tt_depth,       3,   1,    6),
-        T (singext_depth_div,      4,   1,    8),
-        T (singext_double_margin, 65,   0,  100),
+        T (singext_depth_div,      3,   1,    8),
+        T (singext_double_margin, 71,   0,  100),
 
         //           default  min  max
         T (iir_depth,      5,   2,  8),
@@ -255,40 +255,40 @@ search_params! {
 
         //        default  min  max
         T (fp_depth,    6,   2, 12),
-        T (fp_margin, 111,  25),
+        T (fp_margin, 114,  25),
 
         //        default  min  max
         T (lmp_depth,   5,   2, 10),
         T (lmp_base,    2,   1,  6),
-        T (lmp_scale, 128,  25, 250),  // ·100
+        T (lmp_scale, 119,  25, 250),  // ·100
         T (lmp_imp,    64,   0, 128),  // ·100, symmetric improving split
 
         //                 default   min  max
         T (hist_prune_depth,     8,    2,  12),
-        T (hist_prune_margin, 2117,  100),
+        T (hist_prune_margin, 1888,  100),
 
         //                        default   min   max
-        T (lmr_min_depth,               1,    1,    6),
-        T (lmr_base,                   87,   10),
-        T (lmr_divisor,               215,    1,  350),
-        T (lmr_hist_div,                9,    1,   24),
-        T (lmr_killer_bonus,         1197,   64),
+        T (lmr_min_depth,               2,    1,    6),
+        T (lmr_base,                   91,   10),
+        T (lmr_divisor,               191,    1,  350),
+        T (lmr_hist_div,                8,    1,   24),
+        T (lmr_killer_bonus,         1198,   64),
         T (lmr_check_bonus,             1,    1,    3),
-        T (lmr_threat_bonus,         1158,    0),
-        T (lmr_fhc_malus,             604,    0),
-        T (lmr_fhc_cutoff,              1,    0,    6),
-        T (lmr_critical_bonus,        165,    0,  512),
-        T (lmr_critical_cap,            3,    1,   24),
-        T (lmr_cutnode_malus,        1024,    0, 2048),
-        T (lmr_tt_cutnode_bonus,      256,    0, 1024),
-        T (lmr_tt_pv_bonus,          1024,    0, 2048),
+        T (lmr_threat_bonus,         1131,    0),
+        T (lmr_fhc_malus,             631,    0),
+        T (lmr_fhc_cutoff,              0,    0,    6),
+        T (lmr_critical_bonus,        148,    0,  512),
+        T (lmr_critical_cap,            1,    1,   24),
+        T (lmr_cutnode_malus,        1132,    0, 2048),
+        T (lmr_tt_cutnode_bonus,      264,    0, 1024),
+        T (lmr_tt_pv_bonus,          1105,    0, 2048),
         NT(lmr_retained,                1),
-        T (lmr_non_improving_malus,   512,    0, 1024),
+        T (lmr_non_improving_malus,   574,    0, 1024),
 
         //                  default   min   max
-        T (capt_hist_divisor,    39,    4,   64),
-        T (hist_bonus_mult,      12,    1,   24),
-        T (hist_bonus_cap,     2376,  400, 3200),
+        T (capt_hist_divisor,    36,    4,   64),
+        T (hist_bonus_mult,      14,    1,   24),
+        T (hist_bonus_cap,     2390,  400, 3200),
 
         //                    default
         NT(quiet_hist_cap,       8265),
@@ -300,10 +300,10 @@ search_params! {
         T (tt_age_factor,     2,   0,  16),
 
         //                default  min  max
-        T (minor_corr_weight, 114,   8),
-        T (major_corr_weight, 144,   8),
+        T (minor_corr_weight, 103,   8),
+        T (major_corr_weight, 140,   8),
         T (corr_weight_div,     1,   1,  16),
-        T (corr_weight_max,    32,   4, 128),  // ·256
+        T (corr_weight_max,    35,   4, 128),  // ·256
     }
 }
 
