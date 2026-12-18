@@ -59,7 +59,7 @@ Soul supports the following UCI options (with equivalents exposed under XBoard w
 | `Threads`          | 1       | Number of search threads                                                          |
 | `Overhead`         | 10      | Move-time overhead buffer in ms                                                   |
 | `UCI_ShowCurrMove` | true    | Show the current move being searched                                              |
-| `UCI_ShowWDL`      | false   | Show Win/Draw/Loss estimates (Stockfish coefficients; inaccurate on Soul's scale) |
+| `UCI_ShowWDL`      | false   | Show Win/Draw/Loss estimates                                                      |
 | `UCI_Chess960`     | false   | Enable Fischer Random Chess mode                                                  |
 
 ## <img src="assets/tetoplush.png" alt="TetoPlushie" width="32" height="32" /> License
