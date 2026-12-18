@@ -513,14 +513,7 @@ where I: Iterator<Item = &'a str> {
                 state.overhead = v.clamp(0, MAX_OVERHEAD_MS);
             }
         },
-        "uci_showwdl" => {
-            state.display.show_wdl = parse_bool(&value);
-            if state.display.show_wdl {
-                println!(
-                    "info string note: WDL output uses Stockfish coefficients on a different eval scale and will be inaccurate"
-                );
-            }
-        },
+        "uci_showwdl" => state.display.show_wdl = parse_bool(&value),
         "softnodes" => state.soft_nodes = parse_bool(&value),
         "uci_chess960" => state.frc_notation = parse_bool(&value),
         "uci_showcurrmove" => state.display.show_currmove = parse_bool(&value),

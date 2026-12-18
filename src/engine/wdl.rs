@@ -1,17 +1,24 @@
 //! Win/Draw/Loss probability model.
 
-/// Material-dependent logistic curves. `a` scales the score so +100 cp is 50% win; `b` controls the spread.
-const A_COEFFS: [f64; 4] = [-72.32565836, 185.93832038, -144.58862193, 416.44950446];
-const B_COEFFS: [f64; 4] = [83.86794042, -136.06112997, 69.98820887, 47.62901433];
+// Own fit on raw centipawn scale from 807k STC games.
+// (117.2M plies, 108.2M kept positions with |cp| <= 2000).
+
+// a is the 50% win score in cp and b is the logistic spread.
+const A_FAST_SCALE: f64 = 8.0;
+const A_SLOW_SCALE: f64 = 25.0;
+const A_COEFFS: [f64; 3] = [1127.16507404, 144.65295529, 104.32236511];
+const B_COEFFS: [f64; 4] = [-111.08989502, 368.53190719, -361.42341878, 177.16700614];
 
 pub(crate) fn wdl_model(score: i32, material: u32) -> (f64, f64, f64) {
-    let m = f64::from(material.clamp(17, 78)) / 58.0;
-    let a = A_COEFFS[0].mul_add(m, A_COEFFS[1]).mul_add(m, A_COEFFS[2]).mul_add(m, A_COEFFS[3]);
+    let material = f64::from(material.min(78));
+    let m = material / 58.0;
+    let fast = (-material / A_FAST_SCALE).exp();
+    let slow = (-material / A_SLOW_SCALE).exp();
+    let a = A_COEFFS[0] * fast + A_COEFFS[1] * slow + A_COEFFS[2];
     let b = B_COEFFS[0].mul_add(m, B_COEFFS[1]).mul_add(m, B_COEFFS[2]).mul_add(m, B_COEFFS[3]);
-    let v = f64::from(score) * a / 100.0;
 
-    let win = 1.0 / (1.0 + ((a - v) / b).exp());
-    let loss = 1.0 / (1.0 + ((a + v) / b).exp());
+    let win = 1.0 / (1.0 + ((a - f64::from(score)) / b).exp());
+    let loss = 1.0 / (1.0 + ((a + f64::from(score)) / b).exp());
     let draw = (1.0 - win - loss).max(0.0);
 
     (win, draw, loss)
