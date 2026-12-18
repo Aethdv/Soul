@@ -4,10 +4,10 @@
 // (117.2M plies, 108.2M kept positions with |cp| <= 2000).
 
 // a is the 50% win score in cp and b is the logistic spread.
-const A_FAST_SCALE: f64 = 8.0;
-const A_SLOW_SCALE: f64 = 25.0;
-const A_COEFFS: [f64; 3] = [1127.16507404, 144.65295529, 104.32236511];
-const B_COEFFS: [f64; 4] = [-111.08989502, 368.53190719, -361.42341878, 177.16700614];
+const A_FAST_SCALE: f64 = 7.0;
+const A_SLOW_SCALE: f64 = 100.0;
+const A_COEFFS: [f64; 3] = [1372.97611122, 210.54957404, 3.33796288];
+const B_COEFFS: [f64; 4] = [-132.57740478, 397.16434999, -365.66694093, 175.31799664];
 
 pub(crate) fn wdl_model(score: i32, material: u32) -> (f64, f64, f64) {
     let material = f64::from(material.min(78));
