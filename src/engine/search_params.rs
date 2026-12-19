@@ -273,7 +273,7 @@ search_params! {
         T (lmr_divisor,               228,    1,  350),
         T (lmr_hist_div,               10,    1,   24),
         T (lmr_killer_bonus,         1243,   64),
-        T (lmr_check_bonus,             1,    1,    3),
+        T (lmr_check_bonus,             0,    0,    3),
         T (lmr_threat_bonus,         1183,    0),
         T (lmr_fhc_malus,             819,    0),
         T (lmr_fhc_cutoff,              0,    0,    6),
