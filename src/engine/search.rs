@@ -873,7 +873,7 @@ impl Worker<'_> {
 
         // ── Check Extension (~11 Elo)
         // A check can lead straight into a tactic, so search the evasion too.
-        let mut depth = if in_check && ply < 2 * searcher.iter_depth as usize { depth + 1 } else { depth };
+        let depth = if in_check && ply < 2 * searcher.iter_depth as usize { depth + 1 } else { depth };
 
         // ── Static Eval
         // A score for the position without searching moves, used by pruning.
@@ -994,13 +994,6 @@ impl Worker<'_> {
                     return Ok(null_score);
                 }
             }
-        }
-
-        // ── Internal Iterative Reduction (~14 Elo)
-        // Without a TT move to guide ordering, search a little shallower
-        // to find one for later visits.
-        if !N::ROOT && excluded.is_null() && depth >= sp.iir_depth && tt_probe.mv.is_none() {
-            depth -= sp.iir_reduction;
         }
 
         // We scan pins once per node and reuse them for legality and SEE.

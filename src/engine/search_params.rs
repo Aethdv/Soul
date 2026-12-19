@@ -249,10 +249,6 @@ search_params! {
         T (singext_depth_div,      3,   1,    8),
         T (singext_double_margin, 65,   0,  100),
 
-        //           default  min  max
-        T (iir_depth,      6,   2,  8),
-        T (iir_reduction,  1,   1,  3),
-
         //        default  min  max
         T (fp_depth,    7,   2, 12),
         T (fp_margin, 117,  25),
