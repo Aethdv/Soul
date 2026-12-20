@@ -287,6 +287,7 @@ search_params! {
 
         //                  default   min   max
         T (capt_hist_divisor,    37,    4,   64),
+        T (hist_bonus_base,     256,    0, 1024),
         T (hist_bonus_mult,      24,    1,   24),
         T (hist_bonus_cap,     2259,  400, 3200),
 
@@ -304,6 +305,13 @@ search_params! {
         T (major_corr_weight, 152,   8),
         T (corr_weight_div,     1,   1,  16),
         T (corr_weight_max,    52,   4, 128),  // ·256
+    }
+}
+
+impl SearchParams {
+    #[inline(always)]
+    pub(crate) fn history_bonus(&self, depth: i32) -> i32 {
+        (self.hist_bonus_base + depth * depth * self.hist_bonus_mult).min(self.hist_bonus_cap)
     }
 }
 

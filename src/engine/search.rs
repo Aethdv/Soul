@@ -1324,7 +1324,7 @@ impl Worker<'_> {
                     // ── History Gravity Heuristic (~95 Elo)
                     // Reward the cutoff move and penalize earlier quiets that failed.
                     // Deeper cutoffs get larger bonuses, capped to limit any one update.
-                    let bonus = (depth.pow(2) * sp.hist_bonus_mult).min(sp.hist_bonus_cap);
+                    let bonus = sp.history_bonus(depth);
 
                     if mv.uses_quiet_history() {
                         let pt = self.pos.expect_piece_at(mv.from());
@@ -1623,7 +1623,7 @@ impl Worker<'_> {
                 let pt = self.stack[ply].moved_pt;
                 let to = self.stack[ply].moved_to;
                 let (cont1, cont2, cont4) = cont_contexts(&self.stack[..], ply);
-                let bonus = (depth.pow(2) * sp.hist_bonus_mult).min(sp.hist_bonus_cap);
+                let bonus = sp.history_bonus(depth);
                 let signed = if score <= alpha { -bonus } else { bonus };
 
                 self.history.update_conthist(stm, pt, to, cont1, cont2, cont4, signed);
