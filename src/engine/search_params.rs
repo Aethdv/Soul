@@ -193,6 +193,7 @@ search_params! {
         T (see_quiet_depth,       7,    4,   14),
         T (see_capture_margin,   58,    1),
         T (see_quiet_margin,     29,    1),
+        T (see_capt_hist_div,    64,    8,  256),
 
         //                  default  min   max
         T (good_capture_margin, 138,   0,  300),

@@ -1203,8 +1203,17 @@ impl Worker<'_> {
                 // SEE is reliable for captures, but only a rough guide for quiets,
                 // whose value may lie in threats and follow-ups elsewhere.
                 if !in_check && !N::PV && res.move_count >= 1 && (mv.is_capture() || depth <= sp.see_quiet_depth) {
-                    let margin =
-                        if mv.is_capture() { -sp.see_capture_margin * depth } else { -sp.see_quiet_margin * depth * depth };
+                    let margin = if mv.is_capture() {
+                        let mut margin = -sp.see_capture_margin * depth;
+                        if mv.uses_capture_history() {
+                            let pt = self.pos.expect_piece_at(mv.from());
+                            let victim = self.pos.captured_piece(mv);
+                            margin -= self.history.score_capture(stm, pt, mv.to(), victim) / sp.see_capt_hist_div;
+                        }
+                        margin
+                    } else {
+                        -sp.see_quiet_margin * depth * depth
+                    };
 
                     if !see_ge(&self.pos, mv, margin, &pins, &searcher.cfg.see_values) {
                         continue;
