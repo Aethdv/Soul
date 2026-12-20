@@ -287,7 +287,7 @@ search_params! {
 
         //                  default   min   max
         T (capt_hist_divisor,    37,    4,   64),
-        T (hist_bonus_base,     256,    0, 1024),
+        T (hist_bonus_base,      64,    0, 1024),
         T (hist_bonus_mult,      24,    1,   24),
         T (hist_bonus_cap,     2259,  400, 3200),
 
