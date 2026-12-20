@@ -1199,18 +1199,6 @@ impl Worker<'_> {
                     }
                 }
 
-                // ── SEE Pruning (~20 Elo)
-                // SEE is reliable for captures, but only a rough guide for quiets,
-                // whose value may lie in threats and follow-ups elsewhere.
-                if !in_check && !N::PV && res.move_count >= 1 && (mv.is_capture() || depth <= sp.see_quiet_depth) {
-                    let margin =
-                        if mv.is_capture() { -sp.see_capture_margin * depth } else { -sp.see_quiet_margin * depth * depth };
-
-                    if !see_ge(&self.pos, mv, margin, &pins, &searcher.cfg.see_values) {
-                        continue;
-                    }
-                }
-
                 // ── Late Move Reductions (~90 Elo)
                 // Later quiets are less likely to beat alpha, so scout them at reduced depth.
                 // A reduced scout that beats alpha gets a full-depth re-search.
@@ -1255,6 +1243,20 @@ impl Worker<'_> {
                 } else {
                     0
                 };
+
+                let lmr_depth = depth - reduction;
+
+                // ── SEE Pruning (~20 Elo)
+                // SEE is reliable for captures, but only a rough guide for quiets,
+                // whose value may lie in threats and follow-ups elsewhere.
+                if !in_check && !N::PV && res.move_count >= 1 && (mv.is_capture() || lmr_depth <= sp.see_quiet_depth) {
+                    let margin =
+                        if mv.is_capture() { -sp.see_capture_margin * depth } else { -sp.see_quiet_margin * lmr_depth * lmr_depth };
+
+                    if !see_ge(&self.pos, mv, margin, &pins, &searcher.cfg.see_values) {
+                        continue;
+                    }
+                }
 
                 let mut extension = 0i32;
 
