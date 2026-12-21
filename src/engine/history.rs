@@ -7,7 +7,7 @@ use crate::{
 
 const CORRECTION_SIZE: usize = 16384;
 pub(super) const CORRECTION_SCALE: i32 = 256;
-pub(super) const CORRECTION_LIMIT: i32 = 32 * CORRECTION_SCALE;
+pub(super) const CORRECTION_LIMIT: i32 = 128 * CORRECTION_SCALE;
 
 const _: () = assert!(CORRECTION_SIZE.is_power_of_two());
 
@@ -65,7 +65,7 @@ struct CaptureHistory {
     data: Box<[i16]>,
 }
 
-/// Moving average of search score minus uncorrected static evaluation.
+/// Gravity-damped residual between search score and corrected static evaluation.
 /// One centipawn is [`CORRECTION_SCALE`] units.
 #[derive(Clone)]
 struct CorrectionHistory {
@@ -169,14 +169,12 @@ impl CorrectionHistory {
     #[inline(always)]
     fn get(&self, stm: Color, hash: u64) -> i32 { self.data[Self::idx(stm, hash)] }
 
-    /// The new observation's weight is out of 256.
+    /// Gravity update in [`CORRECTION_SCALE`] units.
     #[inline(always)]
-    fn update(&mut self, stm: Color, hash: u64, raw_diff: i32, depth: i32, params: &HistoryParams) {
+    fn update(&mut self, stm: Color, hash: u64, bonus: i32) {
         let entry = &mut self.data[Self::idx(stm, hash)];
-        let weight = ((1 + depth) * (1 + depth) / params.corr_weight_div).min(params.corr_weight_max);
-        let scaled = i64::from(raw_diff) * i64::from(CORRECTION_SCALE);
-        let blended = (i64::from(*entry) * i64::from(256 - weight) + scaled * i64::from(weight)) / 256;
-        *entry = blended.clamp(-i64::from(CORRECTION_LIMIT), i64::from(CORRECTION_LIMIT)) as i32;
+        let e = *entry;
+        *entry = (e + bonus - e * bonus.abs() / CORRECTION_LIMIT).clamp(-CORRECTION_LIMIT, CORRECTION_LIMIT);
     }
 }
 
@@ -304,9 +302,14 @@ impl History {
 
     #[inline(always)]
     pub(super) fn update_correction(&mut self, stm: Color, pawn_key: u64, minor_key: u64, major_key: u64, diff: i32, depth: i32) {
-        self.pawn_correction.update(stm, pawn_key, diff, depth, &self.params);
-        self.minor_correction.update(stm, minor_key, diff, depth, &self.params);
-        self.major_correction.update(stm, major_key, diff, depth, &self.params);
+        let weight = ((1 + depth) * (1 + depth) / self.params.corr_weight_div).min(self.params.corr_weight_max);
+        // we cap the per-update step so that we are not risking a single tactical outlier slamming an entry.
+        let max_bonus = CORRECTION_LIMIT / 8;
+        let bonus = (diff * weight).clamp(-max_bonus, max_bonus);
+
+        self.pawn_correction.update(stm, pawn_key, bonus);
+        self.minor_correction.update(stm, minor_key, bonus);
+        self.major_correction.update(stm, major_key, bonus);
 
         #[cfg(feature = "corrstats")]
         {
