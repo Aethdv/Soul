@@ -7,7 +7,7 @@ use crate::{
 
 const CORRECTION_SIZE: usize = 16384;
 pub(super) const CORRECTION_SCALE: i32 = 256;
-pub(super) const CORRECTION_LIMIT: i32 = 32 * CORRECTION_SCALE;
+pub(super) const CORRECTION_LIMIT: i32 = 128 * CORRECTION_SCALE;
 
 const _: () = assert!(CORRECTION_SIZE.is_power_of_two());
 
@@ -304,7 +304,7 @@ impl History {
     pub(super) fn update_correction(&mut self, stm: Color, pawn_key: u64, minor_key: u64, major_key: u64, diff: i32, depth: i32) {
         let weight = ((1 + depth) * (1 + depth) / self.params.corr_weight_div).min(self.params.corr_weight_max);
         // we cap the per-update step so that we are not risking a single tactical outlier slamming an entry.
-        let max_bonus = CORRECTION_LIMIT / 4;
+        let max_bonus = CORRECTION_LIMIT / 8;
         let bonus = (diff * weight).clamp(-max_bonus, max_bonus);
 
         self.pawn_correction.update(stm, pawn_key, bonus);
