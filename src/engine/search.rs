@@ -1397,19 +1397,20 @@ impl Worker<'_> {
         // ── Correction History Update
         // A tactical best move tells us little about static-eval bias.
         // A fail-low can expose an overestimate; a fail-high, an underestimate.
-        // Compare against raw eval so the correction doesn't move its own target.
+        // Compare against corrected static eval so tables learn only the remaining residual.
         if !in_check
             && excluded.is_null()
             && !res.best_move.is_null()
             && !res.best_move.is_tactical()
             && res.best_eval.abs() < MATE_BOUND
-            && !((bound == tt::Bound::Lower && res.best_eval <= raw_static_eval)
-                || (bound == tt::Bound::Upper && res.best_eval >= raw_static_eval))
+            && !((bound == tt::Bound::Lower && res.best_eval <= static_eval)
+                || (bound == tt::Bound::Upper && res.best_eval >= static_eval))
         {
-            let diff = res.best_eval - raw_static_eval;
+            let diff = res.best_eval - static_eval;
             self.history
                 .update_correction(self.pos.stm, self.pos.pawn_key, self.pos.minor_key, self.pos.major_key, diff, depth);
         }
+
         Ok(res.best_eval)
     }
 
