@@ -286,6 +286,7 @@ search_params! {
         T (lmr_non_improving_malus,   731,    0, 1024),
         T (lmr_deeper_base,            30,   10,  120),
         T (lmr_deeper_depth,            2,    0,   10),
+        T (lmr_shallower_base,          8,    0,   40),
 
         //                  default   min   max
         T (capt_hist_divisor,    37,    4,   64),
