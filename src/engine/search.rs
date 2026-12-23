@@ -1621,9 +1621,12 @@ impl Worker<'_> {
         if score > alpha && reduction > 0 {
             // A reduced scout that jumps well past the best score so far gets an extra ply on the re-search.
             let do_deeper = score > best_eval + sp.lmr_deeper_base + sp.lmr_deeper_depth * search_depth;
+            // A large jump over the best score gets another ply on top.
+            let do_even_deeper = !N::ROOT && score > best_eval + sp.lmr_even_deeper_base;
             // A small improvement over the best score drops a ply instead.
             let do_shallower = score < best_eval + sp.lmr_shallower_base;
-            search_depth = (search_depth + i32::from(do_deeper) - i32::from(do_shallower)).min(MAX_DEPTH);
+            search_depth =
+                (search_depth + i32::from(do_deeper) + i32::from(do_even_deeper) - i32::from(do_shallower)).min(MAX_DEPTH);
 
             if search_depth > reduced_depth {
                 score = -self.negamax::<NonPvNode>(
