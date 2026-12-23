@@ -52,7 +52,7 @@ DEBUG_EXE := debug$(EXE_EXT)
         datagen avx2 avx2-bmi2 avx512 corrstats movepicker storecost \
         windows win-avx2 win-avx2-bmi2 win-avx512
 
-# ── Builds
+# .-- Builds
 
 define release_build
 	@echo "Building $(EXE_NAME)-v$(VERSION)-$(2)$(EXE_EXT)..."
@@ -116,7 +116,7 @@ define perf_report
 	@perf report --stdio --no-inline --children --max-stack 32 --percent-limit 1.0 >> $(1)
 endef
 
-# ── Binaries
+# .-- Binaries
 
 native: ## Build optimized for your CPU
 	$(call local_build,,native)
@@ -130,7 +130,7 @@ v3: #@ ./soul at x86-64-v3
 v4: #@ ./soul at x86-64-v4
 	$(call local_build,-C target-cpu=x86-64-v4,x86-64-v4)
 
-# ── Release artifacts
+# .-- Release artifacts
 
 release: avx2 avx2-bmi2 avx512 ## Build every Linux release binary
 
@@ -162,7 +162,7 @@ clean: ## Remove all build artifacts
 	@rm -rf target/pgo-profiles
 	@echo "Done"
 
-# ── Development
+# .-- Development
 
 openbench:
 ifdef HAS_PGO
@@ -218,7 +218,7 @@ seefmt: #@ Check formatting
 fmt: #@ Auto-format with rustfmt
 	@cargo fmt
 
-# ── Measurement
+# .-- Measurement
 
 profile: #@ CPU profile of ./soul speedtest
 	@echo "Building with debug symbols..."
@@ -258,7 +258,7 @@ corrstats: #@ Native build with correction-history stats
 movepicker: #@ Native build with move-picker quiet stats
 	$(call stats_build,mvpstats,movepicker)
 
-# ── Guards
+# .-- Guards
 
 check-tag:
 	@scripts/check-tag.sh $(VERSION)
@@ -266,7 +266,7 @@ check-tag:
 check-pgo:
 	@command -v cargo-pgo >/dev/null 2>&1 || (echo "\x1b[38;2;220;187;80mWarning: cargo-pgo is not installed. To run PGO builds, please install it via: cargo install cargo-pgo\x1b[0m" && exit 1)
 
-# ── Help
+# .-- Help
 
 HELP_ROW := "  \033[38;2;246;238;218m%-14s\033[38;2;118;112;104m-\033[38;2;139;154;171m%s\033[0m\n"
 

@@ -182,8 +182,8 @@ fn is_ep_legal(board: &Position, mv: Move, ksq: Square, pinned: Bitboard, checke
 
     let ep_occ = (board.occ ^ from.bitboard() ^ cap_sq.bitboard()) | to.bitboard();
 
-    // ── Horizontal discovered check
-    // Only the shared rank can lose two screens at once, so the rook probe is gated on it.
+    // .-- Horizontal discovered check
+    // | Only the shared rank can lose two screens at once, so the rook probe is gated on it.
     if ksq.rank() == from.rank() {
         let rq = board.pieces(PieceType::Rook, opp) | board.pieces(PieceType::Queen, opp);
         if (atk_rook(ksq, ep_occ) & rq).is_not_empty() {
@@ -191,8 +191,8 @@ fn is_ep_legal(board: &Position, mv: Move, ksq: Square, pinned: Bitboard, checke
         }
     }
 
-    // ── Diagonal discovered check
-    // The captured pawn alone can be the screen, so nothing gates this one.
+    // .-- Diagonal discovered check
+    // | The captured pawn alone can be the screen, so nothing gates this one.
     let bq = board.pieces(PieceType::Bishop, opp) | board.pieces(PieceType::Queen, opp);
     (atk_bishop(ksq, ep_occ) & bq).is_empty()
 }
@@ -225,7 +225,7 @@ fn gen_pawns<const US: Color>(board: &Position, moves: &mut MoveList, them: Bitb
 
     let (promo_rank, third_rank) = if US == Color::White { (RANK_8, RANK_3) } else { (RANK_1, RANK_6) };
 
-    // ── Single pushes (non-promoting)
+    // .-- Single pushes (non-promoting)
     let all_pushes = pawns.shift(up) & empty;
     let mut quiet_pushes = all_pushes & !promo_rank;
     while quiet_pushes.is_not_empty() {
@@ -233,29 +233,29 @@ fn gen_pawns<const US: Color>(board: &Position, moves: &mut MoveList, them: Bitb
         moves.push(Move::new(to.offset_unchecked(-up_d), to, Move::QUIET));
     }
 
-    // ── Double pushes
+    // .-- Double pushes
     let mut doubles = (all_pushes & third_rank).shift(up) & empty;
     while doubles.is_not_empty() {
         let to = doubles.pop_lsb();
         moves.push(Move::new(to.offset_unchecked(-up_d * 2), to, Move::DOUBLE_PUSH));
     }
 
-    // ── Diagonal captures
+    // .-- Diagonal captures
     let cap_l = pawns.shift(left) & them;
     let cap_r = pawns.shift(right) & them;
     emit_pawn_captures(moves, cap_l, promo_rank, left_d);
     emit_pawn_captures(moves, cap_r, promo_rank, right_d);
 
-    // ── Quiet promotions
+    // .-- Quiet promotions
     let mut promo_pushes = all_pushes & promo_rank;
     while promo_pushes.is_not_empty() {
         let to = promo_pushes.pop_lsb();
         emit_promotions(moves, to.offset_unchecked(-up_d), to, false);
     }
 
-    // ── En passant
-    // The squares an enemy pawn on ep_sq would strike are the squares ours
-    // strike it from, so the lookup runs inverted.
+    // .-- En passant
+    // | The squares an enemy pawn on ep_sq would strike are the squares ours
+    // | strike it from, so the lookup runs inverted.
     if let Some(ep_sq) = board.en_passant {
         let mut attackers = atk_pawn(ep_sq, US.opposite()) & pawns;
         while attackers.is_not_empty() {

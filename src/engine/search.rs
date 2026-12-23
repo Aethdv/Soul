@@ -428,16 +428,16 @@ impl<'cfg> Searcher<'cfg> {
 
         let mut last_iter_elapsed = 0;
 
-        // ── Forced Root Move
-        // With one legal move the score cannot change the choice; keep only
-        // tm_single_root percent of the soft budget for the next move.
+        // .-- Forced Root Move
+        // | With one legal move the score cannot change the choice; keep only
+        // | tm_single_root percent of the soft budget for the next move.
         if self.root_moves.len() == 1 {
             self.tm.scale_base_soft(f64::from(sp.tm_single_root) / 100.0);
         }
 
-        // ── Lazy SMP
-        // Each thread searches independently, but they share the TT.
-        // Different search paths let them benefit from each other's discoveries.
+        // .-- Lazy SMP
+        // | Each thread searches independently, but they share the TT.
+        // | Different search paths let them benefit from each other's discoveries.
         for depth in 1..=depth_limit {
             self.iter_depth = depth;
             let elapsed = self.tm.elapsed().as_millis() as u64;
@@ -454,8 +454,8 @@ impl<'cfg> Searcher<'cfg> {
                 break;
             }
 
-            // ── Proven Mate Bailout
-            // We've found a forced mate, so there's no point searching further.
+            // .-- Proven Mate Bailout
+            // | We've found a forced mate, so there's no point searching further.
             if self.cfg.thread_id == 0
                 && self.tm.is_finite_budget()
                 && (self.prev_score >= mate_in(3) || self.prev_score == mated_in(2))
@@ -472,16 +472,16 @@ impl<'cfg> Searcher<'cfg> {
                 rm.pv.len = 0;
             }
 
-            // ── Aspiration Windows (~42 Elo)
-            // Scores usually don't change much between iterations,
-            // so a narrow window around the previous score gets us more cutoffs.
+            // .-- Aspiration Windows (~42 Elo)
+            // | Scores usually don't change much between iterations,
+            // | so a narrow window around the previous score gets us more cutoffs.
             let mut delta = sp.asp_initial;
             let mut alpha = if depth >= sp.asp_depth { (self.prev_score - delta).max(-INF) } else { -INF };
             let mut beta = if depth >= sp.asp_depth { (self.prev_score + delta).min(INF) } else { INF };
             let mut aborted = false;
 
-            // ── Aspiration Fail-High Reduction (~10 Elo)
-            // Repeated fail-highs get expensive, so spend less depth on each retry.
+            // .-- Aspiration Fail-High Reduction (~10 Elo)
+            // | Repeated fail-highs get expensive, so spend less depth on each retry.
             let mut asp_reduction = 0;
 
             loop {
@@ -828,9 +828,9 @@ impl Worker<'_> {
         self.stack[ply + 2].cutoff_count = 0;
         self.stack[ply + 2].killers = [Move::null(); 2];
 
-        // ── Mate Distance Pruning
-        // We know how close a mate can be at this ply, so don't search beyond it.
-        // Root still needs every move scored.
+        // .-- Mate Distance Pruning
+        // | We know how close a mate can be at this ply, so don't search beyond it.
+        // | Root still needs every move scored.
         let (alpha, beta) = if N::ROOT {
             (alpha, beta)
         } else {
@@ -845,12 +845,13 @@ impl Worker<'_> {
         let alpha_orig = alpha;
         let excluded = self.stack[ply].excluded;
 
-        // ── TT Probe (~128 Elo)
-        // Have we seen this position before? Different move orders often reach the
-        // same position, and a deep enough entry can save us another search.
-        //
-        // Singular verification excludes the TT move, so the stored score can't tell
-        // us whether that move stands alone.
+        // .-- TT Probe (~128 Elo)
+        // | Have we seen this position before?
+        // | Different move orders often reach the same position,
+        // | and a deep enough entry can save us another search.
+        // |
+        // | Singular verification excludes the TT move, so the stored
+        // | score can't tell us whether that move stands alone.
         let tt_probe = if excluded.is_null() { searcher.tt.probe(&self.pos, ply) } else { TtData::NONE };
         let tt_pv = N::PV || tt_probe.pv;
 
@@ -871,12 +872,12 @@ impl Worker<'_> {
         let checkers = self.xb_checkers();
         let in_check = checkers.is_not_empty();
 
-        // ── Check Extension (~11 Elo)
-        // A check can lead straight into a tactic, so search the evasion too.
+        // .-- Check Extension (~11 Elo)
+        // | A check can lead straight into a tactic, so search the evasion too.
         let mut depth = if in_check && ply < 2 * searcher.iter_depth as usize { depth + 1 } else { depth };
 
-        // ── Static Eval
-        // A score for the position without searching moves, used by pruning.
+        // .-- Static Eval
+        // | A score for the position without searching moves, used by pruning.
         let raw_static_eval = if in_check {
             tt::SCORE_NONE
         } else if tt_probe.eval != tt::SCORE_NONE {
@@ -885,35 +886,35 @@ impl Worker<'_> {
             self.evaluate()
         };
 
-        // ── Correction History
-        // The same pawn or piece structure can make static eval consistently too high or low.
-        // Correction history learns that bias from the gap between static eval and search score.
+        // .-- Correction History
+        // | The same pawn or piece structure can make static eval consistently too high or low.
+        // | Correction history learns that bias from the gap between static eval and search score.
         let static_eval = if in_check { tt::SCORE_NONE } else { self.corrected_eval(raw_static_eval) };
 
         // Positions in check have no static eval, but we still need the previous
         // one to judge whether that side's next position is improving.
         self.stack[ply].static_eval = if in_check && ply >= 2 { self.stack[ply - 2].static_eval } else { static_eval };
 
-        // ── Improving Flag
-        // Has our position strengthened since our last turn?
-        // Without an earlier eval to compare against, count it as improving.
+        // .-- Improving Flag
+        // | Has our position strengthened since our last turn?
+        // | Without an earlier eval to compare against, count it as improving.
         let improving = !in_check
             && (ply >= 2)
                 .then(|| self.stack[ply - 2].static_eval)
                 .filter(|&e| e != tt::SCORE_NONE)
                 .is_none_or(|past| static_eval > past);
 
-        // ── TT-Clamped Eval
-        // A mate score is a distance, not an evaluation, so we don't use it to clamp static eval.
+        // .-- TT-Clamped Eval
+        // | A mate score is a distance, not an evaluation, so we don't use it to clamp static eval.
         let tt_clamped_eval = if is_mate(tt_probe.score) {
             static_eval
         } else {
             tt::clamp_to_bound(tt_probe.bound, tt_probe.score, static_eval)
         };
 
-        // ── Reverse Futility Pruning (~52 Elo)
-        // If eval clears beta by the margin, prune without searching.
-        // Blend the result toward beta to temper the unsearched estimate.
+        // .-- Reverse Futility Pruning (~52 Elo)
+        // | If eval clears beta by the margin, prune without searching.
+        // | Blend the result toward beta to temper the unsearched estimate.
         #[rustfmt::skip]
         if !in_check
             && !N::PV
@@ -930,9 +931,9 @@ impl Worker<'_> {
             }
         }
 
-        // ── Razoring (~17 Elo)
-        // If eval is far below alpha, let qsearch see if tactics can
-        // save the position before committing to a full-depth search.
+        // .-- Razoring (~17 Elo)
+        // | If eval is far below alpha, let qsearch see if tactics can
+        // | save the position before committing to a full-depth search.
         if !in_check
             && !N::PV
             && excluded.is_null()
@@ -946,10 +947,10 @@ impl Worker<'_> {
             }
         }
 
-        // ── Null Move Pruning (~85 Elo)
-        // Give the opponent a free move. If we still beat beta,
-        // assume a legal move can do the same and skip the full search.
-        // With only pawns left, passing can be better than moving. That's zugzwang.
+        // .-- Null Move Pruning (~85 Elo)
+        // | Give the opponent a free move. If we still beat beta,
+        // | assume a legal move can do the same and skip the full search.
+        // | With only pawns left, passing can be better than moving. That's zugzwang.
         if !in_check
             && !N::PV
             && excluded.is_null()
@@ -979,9 +980,9 @@ impl Worker<'_> {
             if score >= beta && !is_loss(score) {
                 let null_score = if is_win(score) { beta } else { score };
 
-                // ── NMP Verification Search (~1 Elo)
-                // A deep null-move cutoff might be a zugzwang or a false cutoff.
-                // Verify it with null move pruning disabled; shallow nodes skip the cost.
+                // .-- NMP Verification Search (~1 Elo)
+                // | A deep null-move cutoff might be a zugzwang or a false cutoff.
+                // | Verify it with null move pruning disabled; shallow nodes skip the cost.
                 if depth <= sp.nmp_verif_min_depth {
                     return Ok(null_score);
                 }
@@ -996,9 +997,9 @@ impl Worker<'_> {
             }
         }
 
-        // ── Internal Iterative Reduction (~14 Elo)
-        // Without a TT move to guide ordering, search a little shallower
-        // to find one for later visits.
+        // .-- Internal Iterative Reduction (~14 Elo)
+        // | Without a TT move to guide ordering, search a little shallower
+        // | to find one for later visits.
         if !N::ROOT && excluded.is_null() && depth >= sp.iir_depth && tt_probe.mv.is_none() {
             depth -= sp.iir_reduction;
         }
@@ -1006,9 +1007,9 @@ impl Worker<'_> {
         // We scan pins once per node and reuse them for legality and SEE.
         let pins = Pins::new(&self.pos);
 
-        // ── ProbCut (~4 Elo)
-        // If a shallow search clears beta comfortably, the full-depth search likely will too.
-        // SEE and qsearch filter captures before the reduced-depth search.
+        // .-- ProbCut (~4 Elo)
+        // | If a shallow search clears beta comfortably, the full-depth search likely will too.
+        // | SEE and qsearch filter captures before the reduced-depth search.
         let probcut_beta = beta + sp.probcut_margin;
         let probcut_depth = (depth - sp.probcut_reduction).max(1);
         let tt_blocks_probcut = tt_probe.depth >= probcut_depth
@@ -1074,7 +1075,7 @@ impl Worker<'_> {
             }
         }
 
-        // ──────── Move loop ────────
+        // .-- Move loop ----------------------------------------------------------------
 
         let mut res = MoveResult { move_count: 0, best_eval: -INF, alpha, best_move: Move::null() };
 
@@ -1084,10 +1085,10 @@ impl Worker<'_> {
             for i in 0..searcher.root_moves.len() {
                 let mv = searcher.root_moves[i].mv;
 
-                // ── Root LMR (~21 Elo)
-                // Root moves are ordered by the previous iteration, so later moves
-                // are our worst guesses. Scout them at reduced depth; if one beats
-                // alpha, search it again at full depth.
+                // .-- Root LMR (~21 Elo)
+                // | Root moves are ordered by the previous iteration, so later moves
+                // | are our worst guesses. Scout them at reduced depth; if one beats
+                // | alpha, search it again at full depth.
                 let reduction = if depth >= sp.lmr_min_depth && i >= 1 && !mv.is_tactical() && !in_check {
                     let max_r = (depth - sp.lmr_retained).max(0) * LMR_SCALE;
                     searcher.cfg.lmr(depth, i + 1).clamp(0, max_r) / LMR_SCALE
@@ -1154,8 +1155,8 @@ impl Worker<'_> {
                     appended_quiet = true;
                 }
 
-                // ── Futility Pruning (~10 Elo)
-                // At shallow depth, skip quiet moves whose eval is too low to raise alpha.
+                // .-- Futility Pruning (~10 Elo)
+                // | At shallow depth, skip quiet moves whose eval is too low to raise alpha.
                 if !in_check && !mv.is_tactical() && !N::PV && res.move_count >= 1 && depth <= sp.fp_depth {
                     let futility_value = static_eval + sp.fp_margin * depth;
                     if futility_value <= res.alpha {
@@ -1165,8 +1166,8 @@ impl Worker<'_> {
                     }
                 }
 
-                // ── Late Move Pruning (~14 Elo)
-                // At shallow depth, later quiet moves are less likely to be the best.
+                // .-- Late Move Pruning (~14 Elo)
+                // | At shallow depth, later quiet moves are less likely to be the best.
                 if !in_check
                     && !mv.is_tactical()
                     && !N::PV
@@ -1177,10 +1178,10 @@ impl Worker<'_> {
                     continue;
                 }
 
-                // ── History Pruning (~7 Elo)
-                // Deeply negative history makes a quiet move a poor candidate at shallow depth.
-                // Promotions and killers are exempt. A killer's history can be poor in general
-                // and still be saving in this position.
+                // .-- History Pruning (~7 Elo)
+                // | Deeply negative history makes a quiet move a poor candidate at shallow depth.
+                // | Promotions and killers are exempt. A killer's history can be poor in general
+                // | and still be saving in this position.
                 if !in_check
                     && !N::PV
                     && !mv.is_tactical()
@@ -1199,9 +1200,9 @@ impl Worker<'_> {
                     }
                 }
 
-                // ── Late Move Reductions (~90 Elo)
-                // Later quiets are less likely to beat alpha, so scout them at reduced depth.
-                // A reduced scout that beats alpha gets a full-depth re-search.
+                // .-- Late Move Reductions (~90 Elo)
+                // | Later quiets are less likely to beat alpha, so scout them at reduced depth.
+                // | A reduced scout that beats alpha gets a full-depth re-search.
                 let reduction = if depth >= sp.lmr_min_depth && res.move_count >= 1 && !mv.is_tactical() && !in_check {
                     let mut r = searcher.cfg.lmr(depth, res.move_count + 1);
                     let pt = self.pos.expect_piece_at(mv.from());
@@ -1246,9 +1247,9 @@ impl Worker<'_> {
 
                 let lmr_depth = depth - reduction;
 
-                // ── SEE Pruning (~20 Elo)
-                // SEE is reliable for captures, but only a rough guide for quiets,
-                // whose value may lie in threats and follow-ups elsewhere.
+                // .-- SEE Pruning (~20 Elo)
+                // | SEE is reliable for captures, but only a rough guide for quiets,
+                // | whose value may lie in threats and follow-ups elsewhere.
                 if !in_check && !N::PV && res.move_count >= 1 && (mv.is_capture() || lmr_depth <= sp.see_quiet_depth) {
                     let margin =
                         if mv.is_capture() { -sp.see_capture_margin * depth } else { -sp.see_quiet_margin * lmr_depth * lmr_depth };
@@ -1260,9 +1261,9 @@ impl Worker<'_> {
 
                 let mut extension = 0i32;
 
-                // ── Singular Extensions
-                // A strong TT move may be holding the position together. Search the
-                // alternatives against a bound below its score; if none reaches it, extend.
+                // .-- Singular Extensions
+                // | A strong TT move may be holding the position together. Search the
+                // | alternatives against a bound below its score; if none reaches it, extend.
                 if !N::ROOT
                     && !N::PV
                     && excluded.is_null()
@@ -1289,10 +1290,10 @@ impl Worker<'_> {
                             extension = 2; // ~3 Elo
                         }
                     } else if sing_score >= beta {
-                        // ── Multicut (~15 Elo)
-                        // The search still clears beta without the TT move, so this is a multicut.
-                        // Mate distances are unreliable with that move excluded, therefore return
-                        // beta for mates and the score itself otherwise.
+                        // .-- Multicut (~15 Elo)
+                        // | The search still clears beta without the TT move, so this is a multicut.
+                        // | Mate distances are unreliable with that move excluded, therefore return
+                        // | beta for mates and the score itself otherwise.
                         return Ok(if is_mate(sing_score) { beta } else { sing_score });
                     }
                 }
@@ -1323,9 +1324,9 @@ impl Worker<'_> {
                         record_cutoff(res.move_count as u32, kind);
                     }
 
-                    // ── History Gravity Heuristic (~95 Elo)
-                    // Reward the cutoff move and penalize earlier quiets that failed.
-                    // Deeper cutoffs get larger bonuses, capped to limit any one update.
+                    // .-- History Gravity Heuristic (~95 Elo)
+                    // | Reward the cutoff move and penalize earlier quiets that failed.
+                    // | Deeper cutoffs get larger bonuses, capped to limit any one update.
                     let bonus = (depth.pow(2) * sp.hist_bonus_mult).min(sp.hist_bonus_cap);
 
                     if mv.uses_quiet_history() {
@@ -1334,16 +1335,16 @@ impl Worker<'_> {
                         self.history
                             .update_quiet(stm, pt, mv.from(), mv.to(), threats, cont1, cont2, cont4, bonus);
 
-                        // ── Killer Moves (~35 Elo)
-                        // The two most recent quiet moves to cause a beta cutoff at this ply.
+                        // .-- Killer Moves (~35 Elo)
+                        // | The two most recent quiet moves to cause a beta cutoff at this ply.
                         if mv != self.stack[ply].killers[0] {
                             self.stack[ply].killers[1] = self.stack[ply].killers[0];
                             self.stack[ply].killers[0] = mv;
                         }
 
-                        // ── Quiet Malus (~25 Elo)
-                        // Cutoffs reward one move, so penalize earlier quiets too.
-                        // Otherwise, history only accumulates bonuses.
+                        // .-- Quiet Malus (~25 Elo)
+                        // | Cutoffs reward one move, so penalize earlier quiets too.
+                        // | Otherwise, history only accumulates bonuses.
                         let quiet_limit = self.stack[ply].quiet_count - appended_quiet as usize;
                         for i in 0..quiet_limit {
                             let qm = self.stack[ply].quiet_moves[i];
@@ -1355,8 +1356,8 @@ impl Worker<'_> {
                         self.update_capture_history(mv, bonus);
                     }
 
-                    // ── Capture Malus
-                    // MVV-LVA favors material-rich captures; capture history learns which ones keep failing.
+                    // .-- Capture Malus
+                    // | MVV-LVA favors material-rich captures; capture history learns which ones keep failing.
                     for i in 0..self.stack[ply].capture_count {
                         let cm = self.stack[ply].capture_moves[i];
                         self.update_capture_history(cm, -bonus);
@@ -1386,18 +1387,18 @@ impl Worker<'_> {
 
         let bound = tt::Bound::from_score(res.best_eval, alpha_orig, beta);
 
-        // ── TT store
-        // Singular verification excludes the TT move, so its bound can't represent the full position.
+        // .-- TT store
+        // | Singular verification excludes the TT move, so its bound can't represent the full position.
         if excluded.is_null() {
             searcher
                 .tt
                 .store(self.pos.hash, ply, depth, res.best_eval, res.best_move, bound, tt_pv, raw_static_eval);
         }
 
-        // ── Correction History Update
-        // A tactical best move tells us little about static-eval bias.
-        // A fail-low can expose an overestimate; a fail-high, an underestimate.
-        // Compare against corrected static eval so tables learn only the remaining residual.
+        // .-- Correction History Update
+        // | A tactical best move tells us little about static-eval bias.
+        // | A fail-low can expose an overestimate; a fail-high, an underestimate.
+        // | Compare against corrected static eval so tables learn only the remaining residual.
         if !in_check
             && excluded.is_null()
             && !res.best_move.is_null()
@@ -1515,8 +1516,8 @@ impl Worker<'_> {
         let undo = self.push_move(&mut searcher.zobrist_trail, mv);
         searcher.tt.prefetch(self.pos.hash);
 
-        // ── Gives-Check LMR Adjustment (~4 Elo)
-        // A checking move forces a reply, so reduce it less.
+        // .-- Gives-Check LMR Adjustment (~4 Elo)
+        // | A checking move forces a reply, so reduce it less.
         if self.xb_checkers().is_not_empty() {
             reduction = (reduction - sp.lmr_check_bonus).max(0);
         }
@@ -1572,10 +1573,10 @@ impl Worker<'_> {
         Ok(())
     }
 
-    // ── Principal Variation Search (~14 Elo)
-    /// Search the first move with the full window; scout later moves at zero width.
-    /// Re-search reduced fail-highs at full depth, and improvements below beta
-    /// with the full window.
+    //  .-- Principal Variation Search (~14 Elo)
+    /// | Search the first move with the full window; scout later moves at zero width.
+    /// | Re-search reduced fail-highs at full depth, and improvements below beta
+    /// | with the full window.
     #[inline]
     fn pvs<N: NodeType>(
         &mut self,
@@ -1611,9 +1612,9 @@ impl Worker<'_> {
 
         let scout_cut = reduction > 0 || !cut_node;
 
-        // ── LMR Scout
-        // Scout later moves at zero width, reducing late quiets when possible.
-        // A reduced scout that beats alpha gets a full-depth re-search.
+        // .-- LMR Scout
+        // | Scout later moves at zero width, reducing late quiets when possible.
+        // | A reduced scout that beats alpha gets a full-depth re-search.
         let reduced_depth = search_depth - reduction;
         let mut score = -self.negamax::<NonPvNode>(searcher, reduced_depth, -alpha - 1, -alpha, ply + 1, ply + 1, scout_cut)?;
 
@@ -1624,8 +1625,8 @@ impl Worker<'_> {
             score =
                 -self.negamax::<NonPvNode>(searcher, search_depth, -alpha - 1, -alpha, ply + 1, last_critical_ply, !cut_node)?;
 
-            // ── Post-LMR Continuation History (~8 Elo)
-            // Reward quiets that still cut at full depth; penalize those that fall back below alpha.
+            // .-- Post-LMR Continuation History (~8 Elo)
+            // | Reward quiets that still cut at full depth; penalize those that fall back below alpha.
             if mv.uses_quiet_history() && (score <= alpha || score >= beta) {
                 let stm = self.pos.stm.opposite();
                 let pt = self.stack[ply].moved_pt;
@@ -1646,9 +1647,9 @@ impl Worker<'_> {
         Ok(score)
     }
 
-    // ── Quiescence Search (~655 Elo)
-    /// Searches captures and quiet queen promotions beyond the horizon to avoid
-    /// scoring a position mid-tactic. In check, searches every evasion.
+    //  .-- Quiescence Search (~655 Elo)
+    /// | Searches captures and quiet queen promotions beyond the horizon to avoid
+    /// | scoring a position mid-tactic. In check, searches every evasion.
     fn qsearch<N: NodeType>(
         &mut self,
         searcher: &mut Searcher,
@@ -1681,8 +1682,8 @@ impl Worker<'_> {
 
         let alpha_orig = alpha;
 
-        // ── QSearch TT Probe (~22 Elo)
-        // PV nodes must search the line to rebuild the principal variation.
+        // .-- QSearch TT Probe (~22 Elo)
+        // | PV nodes must search the line to rebuild the principal variation.
         let qs_tt = searcher.tt.probe(&self.pos, ply);
 
         #[cfg(feature = "mvpstats")]
@@ -1700,8 +1701,8 @@ impl Worker<'_> {
         let stm = self.pos.stm;
         let opp = stm.opposite();
 
-        // ── QSearch Evaluations & Evasions
-        // In check there is no stand-pat; the picker must generate every legal evasion.
+        // .-- QSearch Evaluations & Evasions
+        // | In check there is no stand-pat; the picker must generate every legal evasion.
         let raw_eval = if in_check {
             tt::SCORE_NONE
         } else if qs_tt.eval != tt::SCORE_NONE {
@@ -1731,8 +1732,8 @@ impl Worker<'_> {
 
             alpha = alpha.max(stand_pat);
 
-            // ── Delta Pruning (~20 Elo)
-            // If even the most valuable capture plus a margin can't bridge the gap to alpha, prune.
+            // .-- Delta Pruning (~20 Elo)
+            // | If even the most valuable capture plus a margin can't bridge the gap to alpha, prune.
             let best_capturable = [PieceType::Queen, PieceType::Rook, PieceType::Bishop, PieceType::Knight, PieceType::Pawn]
                 .into_iter()
                 .find(|&pt| self.pos.pieces(pt, opp).is_not_empty())
@@ -1751,7 +1752,7 @@ impl Worker<'_> {
         let ksq = pins.king(stm);
         let pinned = pins.pinned(stm);
 
-        // ── Quiescence TT Move (~9 Elo)
+        // .-- Quiescence TT Move (~9 Elo)
         let mut picker = MovePicker::new_qsearch(qs_tt.mv, searcher.cfg, pins, in_check);
 
         let recapture_only = !in_check && qs_ply >= sp.qs_recapture_ply;
@@ -1763,11 +1764,11 @@ impl Worker<'_> {
                 continue;
             }
 
-            // ── Recapture-only Deep QS (~1 Elo)
-            // Past qs_recapture_ply, captures must continue the exchange on the
-            // square the opponent just moved to. Off-square captures cause mutual-
-            // attack soup (e.g. 30-bishop positions); forcing tactics this deep
-            // are recapture chains.
+            // .-- Recapture-only Deep QS (~1 Elo)
+            // | Past qs_recapture_ply, captures must continue the exchange on the
+            // | square the opponent just moved to. Off-square captures cause mutual-
+            // | attack soup (e.g. 30-bishop positions); forcing tactics this deep
+            // | are recapture chains.
             if recapture_only
                 && let Some(prev) = prev_to
                 && mv.to() != prev
@@ -1775,9 +1776,9 @@ impl Worker<'_> {
                 continue;
             }
 
-            // ── QSearch SEE Pruning (~65 Elo)
-            // Prune moves whose destination-square exchange loses too much material.
-            // In check, even a losing capture may be the only legal evasion.
+            // .-- QSearch SEE Pruning (~65 Elo)
+            // | Prune moves whose destination-square exchange loses too much material.
+            // | In check, even a losing capture may be the only legal evasion.
             if !in_check && !see_ge(&self.pos, mv, sp.qs_see_margin, &pins, &searcher.cfg.see_values) {
                 continue;
             }
@@ -1814,7 +1815,7 @@ impl Worker<'_> {
             return Ok(mated_in(ply));
         }
 
-        // ── QSearch TT Store
+        // .-- QSearch TT Store
         let bound = tt::Bound::from_score(best_eval, alpha_orig, beta);
         searcher
             .tt

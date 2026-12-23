@@ -74,10 +74,10 @@ impl TimeManager {
     }
 
     pub(super) fn update(&mut self, iter: &Iteration, params: &SearchParams) {
-        // ── Node Effort TM (~20 Elo)
-        // How much of the search went into the best move?
-        // If one move accounts for most of the nodes, use less time; if the nodes
-        // are spread across moves, use more. Early iterations make this ratio unreliable.
+        // .-- Node Effort TM (~20 Elo)
+        // | How much of the search went into the best move?
+        // | If one move accounts for most of the nodes, use less time; if the nodes
+        // | are spread across moves, use more. Early iterations make this ratio unreliable.
         if iter.depth >= params.effort_depth && iter.root_moves > 1 {
             let effort_discount = params.effort_scale as u64 * iter.best_nodes / iter.total_nodes.max(1);
             let percent = (params.effort_base as u64)
@@ -86,11 +86,11 @@ impl TimeManager {
             self.effort = percent as f64 / 100.0;
         }
 
-        // ── Score Swing (~28 Elo)
-        // Did the score drop as the search deepened?
-        // A drop may signal a refutation, so spend more time; a gain lets us spend less.
-        // A drop by score_swing_scale doubles the factor; an equal gain halves it.
-        // Ignore shallow swings, where aspiration retries make score changes unreliable.
+        // .-- Score Swing (~28 Elo)
+        // | Did the score drop as the search deepened?
+        // | A drop may signal a refutation, so spend more time; a gain lets us spend less.
+        // | A drop by score_swing_scale doubles the factor; an equal gain halves it.
+        // | Ignore shallow swings, where aspiration retries make score changes unreliable.
         self.score_factor = if iter.depth >= params.score_drop_depth {
             let scale = params.score_swing_scale as f64;
             let diff = ((iter.prev_score - iter.score) as f64).clamp(-scale, scale);
@@ -99,9 +99,9 @@ impl TimeManager {
             1.0
         };
 
-        // ── Best-Move Instability TM (~20 Elo)
-        // The score can hold steady while the best move keeps changing.
-        // Count those changes toward extra time, with decay so recent ones matter more.
+        // .-- Best-Move Instability TM (~20 Elo)
+        // | The score can hold steady while the best move keeps changing.
+        // | Count those changes toward extra time, with decay so recent ones matter more.
         if iter.best_move_changed {
             self.bm_changes += 1.0;
         }

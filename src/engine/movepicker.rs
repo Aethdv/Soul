@@ -181,8 +181,8 @@ impl MovePicker {
     pub(super) fn next(&mut self, board: &Position, rows: Rows<'_>, history: &History) -> Option<Move> {
         loop {
             match self.stage {
-                // ── TT Move Ordering (~56 Elo)
-                // A cutoff on the stored move avoids generating any moves.
+                // .-- TT Move Ordering (~56 Elo)
+                // | A cutoff on the stored move avoids generating any moves.
                 Stage::TtMove => {
                     self.stage = Stage::GenCaptures;
                     if let Some(mv) = self.tt_move {
@@ -211,9 +211,9 @@ impl MovePicker {
                         continue;
                     }
 
-                    // ── Good / Bad Capture Split
-                    // Defer SEE-losing captures: killers and strong quiets usually refute the
-                    // node first. Promotions are never deferred, and qsearch runs its own SEE prune.
+                    // .-- Good / Bad Capture Split
+                    // | Defer SEE-losing captures: killers and strong quiets usually refute the
+                    // | node first. Promotions are never deferred, and qsearch runs its own SEE prune.
                     if !self.is_qsearch && !mv.is_promotion() {
                         let attacker = board.piece_at(mv.from());
                         let victim = board.captured_piece(mv);
