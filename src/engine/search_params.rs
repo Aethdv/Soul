@@ -284,6 +284,8 @@ search_params! {
         T (lmr_tt_pv_bonus,          1203,    0, 2048),
         NT(lmr_retained,                1),
         T (lmr_non_improving_malus,   731,    0, 1024),
+        T (lmr_deeper_base,            30,   10,  120),
+        T (lmr_deeper_depth,            2,    0,   10),
 
         //                  default   min   max
         T (capt_hist_divisor,    37,    4,   64),

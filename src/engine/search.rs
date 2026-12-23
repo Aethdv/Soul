@@ -1532,6 +1532,7 @@ impl Worker<'_> {
             depth,
             res.alpha,
             beta,
+            res.best_eval,
             ply,
             last_critical_ply,
             res.move_count == 1,
@@ -1582,6 +1583,7 @@ impl Worker<'_> {
         depth: i32,
         alpha: i32,
         beta: i32,
+        best_eval: i32,
         ply: usize,
         last_critical_ply: usize,
         is_first: bool,
@@ -1593,7 +1595,7 @@ impl Worker<'_> {
         let sp = &searcher.cfg.search_params;
 
         // Singular extensions can stack across plies, so cap depth to keep LMR lookups in bounds.
-        let search_depth = (depth - 1 + extension).min(MAX_DEPTH);
+        let mut search_depth = (depth - 1 + extension).min(MAX_DEPTH);
 
         if is_first {
             return Ok(-self.negamax::<N::Next>(
@@ -1616,6 +1618,9 @@ impl Worker<'_> {
         let mut score = -self.negamax::<NonPvNode>(searcher, reduced_depth, -alpha - 1, -alpha, ply + 1, ply + 1, scout_cut)?;
 
         if score > alpha && reduction > 0 {
+            // A reduced scout that jumps well past the best score so far gets an extra ply on the re-search.
+            let do_deeper = score > best_eval + sp.lmr_deeper_base + sp.lmr_deeper_depth * search_depth;
+            search_depth = (search_depth + i32::from(do_deeper)).min(MAX_DEPTH);
             score =
                 -self.negamax::<NonPvNode>(searcher, search_depth, -alpha - 1, -alpha, ply + 1, last_critical_ply, !cut_node)?;
 
