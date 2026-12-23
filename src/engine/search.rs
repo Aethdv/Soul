@@ -751,6 +751,18 @@ fn cont_contexts(stack: &[Stack], ply: usize) -> (ContContext, ContContext, Cont
     (at(1), at(2), at(4))
 }
 
+#[inline(always)]
+fn cont_corr_pair(stack: &[Stack], ply: usize) -> (ContContext, ContContext) {
+    if ply >= 2 {
+        (ContContext { pt: stack[ply - 2].moved_pt, to: stack[ply - 2].moved_to }, ContContext {
+            pt: stack[ply - 1].moved_pt,
+            to: stack[ply - 1].moved_to,
+        })
+    } else {
+        (ContContext::default(), ContContext::default())
+    }
+}
+
 impl Worker<'_> {
     #[inline]
     fn evaluate(&mut self) -> i32 {
@@ -762,26 +774,27 @@ impl Worker<'_> {
 
     #[cfg(feature = "nocorr")]
     #[inline]
-    fn corrected_eval(&self, raw_eval: i32) -> i32 { raw_eval.clamp(-(MATE_BOUND - 1), MATE_BOUND - 1) }
+    fn corrected_eval(&self, raw_eval: i32, _ply: usize) -> i32 { raw_eval.clamp(-(MATE_BOUND - 1), MATE_BOUND - 1) }
 
     #[cfg(not(feature = "nocorr"))]
     #[inline]
-    fn corrected_eval(&self, raw_eval: i32) -> i32 {
+    fn corrected_eval(&self, raw_eval: i32, ply: usize) -> i32 {
+        let (cont_prev, cont_curr) = cont_corr_pair(&self.stack[..], ply);
         let correction = self
             .history
-            .correction(self.pos.stm, self.pos.pawn_key, self.pos.minor_key, self.pos.major_key)
+            .correction(self.pos.stm, self.pos.pawn_key, self.pos.minor_key, self.pos.major_key, cont_prev, cont_curr)
             / CORRECTION_SCALE;
 
         (raw_eval + correction).clamp(-(MATE_BOUND - 1), MATE_BOUND - 1)
     }
 
     /// At MAX_PLY, checked positions score as draws because there is no room to search an evasion.
-    fn max_ply_score(&mut self, nodes: u64) -> i32 {
+    fn max_ply_score(&mut self, nodes: u64, ply: usize) -> i32 {
         if self.xb_checkers().is_not_empty() {
             return draw_score(nodes);
         }
         let raw_eval = self.evaluate();
-        self.corrected_eval(raw_eval)
+        self.corrected_eval(raw_eval, ply)
     }
 
     /// We do negamax instead of minimax because the zero-sum symmetry folds both
@@ -821,7 +834,7 @@ impl Worker<'_> {
         }
 
         if ply >= MAX_PLY {
-            return Ok(self.max_ply_score(searcher.nodes));
+            return Ok(self.max_ply_score(searcher.nodes, ply));
         }
 
         // Grandchildren share these slots, so reset them once for the whole subtree.
@@ -889,7 +902,7 @@ impl Worker<'_> {
         // .-- Correction History
         // | The same pawn or piece structure can make static eval consistently too high or low.
         // | Correction history learns that bias from the gap between static eval and search score.
-        let static_eval = if in_check { tt::SCORE_NONE } else { self.corrected_eval(raw_static_eval) };
+        let static_eval = if in_check { tt::SCORE_NONE } else { self.corrected_eval(raw_static_eval, ply) };
 
         // Positions in check have no static eval, but we still need the previous
         // one to judge whether that side's next position is improving.
@@ -1035,9 +1048,7 @@ impl Worker<'_> {
                     continue;
                 }
 
-                self.stack[ply].moved_pt = self.pos.expect_piece_at(mv.from());
-                self.stack[ply].moved_to = mv.to();
-                let undo = self.push_move(&mut searcher.zobrist_trail, mv);
+                let undo = self.push_move(&mut searcher.zobrist_trail, mv, ply);
                 searcher.tt.prefetch(self.pos.hash);
 
                 let qscore = self.qsearch::<NonPvNode>(searcher, -probcut_beta, -probcut_beta + 1, ply + 1, Some(mv.to()), 0);
@@ -1408,8 +1419,10 @@ impl Worker<'_> {
                 || (bound == tt::Bound::Upper && res.best_eval >= static_eval))
         {
             let diff = res.best_eval - static_eval;
-            self.history
-                .update_correction(self.pos.stm, self.pos.pawn_key, self.pos.minor_key, self.pos.major_key, diff, depth);
+            let (cont_prev, cont_curr) = cont_corr_pair(&self.stack[..], ply);
+            self.history.update_correction(
+                self.pos.stm, self.pos.pawn_key, self.pos.minor_key, self.pos.major_key, cont_prev, cont_curr, diff, depth,
+            );
         }
 
         Ok(res.best_eval)
@@ -1511,9 +1524,7 @@ impl Worker<'_> {
         cut_node: bool,
     ) -> Result<(), SearchAborted> {
         let sp = &searcher.cfg.search_params;
-        self.stack[ply].moved_pt = self.pos.expect_piece_at(mv.from());
-        self.stack[ply].moved_to = mv.to();
-        let undo = self.push_move(&mut searcher.zobrist_trail, mv);
+        let undo = self.push_move(&mut searcher.zobrist_trail, mv, ply);
         searcher.tt.prefetch(self.pos.hash);
 
         // .-- Gives-Check LMR Adjustment (~4 Elo)
@@ -1689,7 +1700,7 @@ impl Worker<'_> {
         }
 
         if ply >= MAX_PLY {
-            return Ok(self.max_ply_score(searcher.nodes));
+            return Ok(self.max_ply_score(searcher.nodes, ply));
         }
 
         let alpha_orig = alpha;
@@ -1721,7 +1732,7 @@ impl Worker<'_> {
             qs_tt.eval
         } else {
             let phase = extract_phase(&self.accumulator);
-            let lazy = self.corrected_eval(evaluate_psqt(&self.pos, &self.accumulator, phase));
+            let lazy = self.corrected_eval(evaluate_psqt(&self.pos, &self.accumulator, phase), ply);
             let lazy_floor = lazy - lazy_eval_margin(&self.pos, phase, sp); // ~1 Elo
             if lazy_floor >= beta {
                 #[cfg(feature = "mvpstats")]
@@ -1734,7 +1745,7 @@ impl Worker<'_> {
         let mut best_eval = if in_check {
             -INF
         } else {
-            let eval = self.corrected_eval(raw_eval);
+            let eval = self.corrected_eval(raw_eval, ply);
             let stand_pat = if is_mate(qs_tt.score) { eval } else { tt::clamp_to_bound(qs_tt.bound, qs_tt.score, eval) };
             if stand_pat >= beta {
                 #[cfg(feature = "mvpstats")]
@@ -1795,7 +1806,7 @@ impl Worker<'_> {
                 continue;
             }
 
-            let undo = self.push_move(&mut searcher.zobrist_trail, mv);
+            let undo = self.push_move(&mut searcher.zobrist_trail, mv, ply);
             moves_made += 1;
 
             let score = self.qsearch::<N>(searcher, -beta, -alpha, ply + 1, Some(mv.to()), qs_ply + 1);
@@ -1837,7 +1848,9 @@ impl Worker<'_> {
     }
 
     #[inline(always)]
-    fn push_move(&mut self, trail: &mut Vec<u64>, mv: Move) -> MoveUndo {
+    fn push_move(&mut self, trail: &mut Vec<u64>, mv: Move, ply: usize) -> MoveUndo {
+        self.stack[ply].moved_pt = self.pos.expect_piece_at(mv.from());
+        self.stack[ply].moved_to = mv.to();
         let acc = self.accumulator;
         let state = self.pos.make_move(mv, &mut self.accumulator);
         self.xb_update(mv);
