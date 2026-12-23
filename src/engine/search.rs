@@ -1621,21 +1621,33 @@ impl Worker<'_> {
         if score > alpha && reduction > 0 {
             // A reduced scout that jumps well past the best score so far gets an extra ply on the re-search.
             let do_deeper = score > best_eval + sp.lmr_deeper_base + sp.lmr_deeper_depth * search_depth;
-            search_depth = (search_depth + i32::from(do_deeper)).min(MAX_DEPTH);
-            score =
-                -self.negamax::<NonPvNode>(searcher, search_depth, -alpha - 1, -alpha, ply + 1, last_critical_ply, !cut_node)?;
+            // A small improvement over the best score drops a ply instead.
+            let do_shallower = score < best_eval + sp.lmr_shallower_base;
+            search_depth = (search_depth + i32::from(do_deeper) - i32::from(do_shallower)).min(MAX_DEPTH);
 
-            // .-- Post-LMR Continuation History (~8 Elo)
-            // | Reward quiets that still cut at full depth; penalize those that fall back below alpha.
-            if mv.uses_quiet_history() && (score <= alpha || score >= beta) {
-                let stm = self.pos.stm.opposite();
-                let pt = self.stack[ply].moved_pt;
-                let to = self.stack[ply].moved_to;
-                let (cont1, cont2, cont4) = cont_contexts(&self.stack[..], ply);
-                let bonus = (depth.pow(2) * sp.hist_bonus_mult).min(sp.hist_bonus_cap);
-                let signed = if score <= alpha { -bonus } else { bonus };
+            if search_depth > reduced_depth {
+                score = -self.negamax::<NonPvNode>(
+                    searcher,
+                    search_depth,
+                    -alpha - 1,
+                    -alpha,
+                    ply + 1,
+                    last_critical_ply,
+                    !cut_node,
+                )?;
 
-                self.history.update_conthist(stm, pt, to, cont1, cont2, cont4, signed);
+                // .-- Post-LMR Continuation History (~8 Elo)
+                // | Reward quiets that still cut at full depth; penalize those that fall back below alpha.
+                if mv.uses_quiet_history() && (score <= alpha || score >= beta) {
+                    let stm = self.pos.stm.opposite();
+                    let pt = self.stack[ply].moved_pt;
+                    let to = self.stack[ply].moved_to;
+                    let (cont1, cont2, cont4) = cont_contexts(&self.stack[..], ply);
+                    let bonus = (depth.pow(2) * sp.hist_bonus_mult).min(sp.hist_bonus_cap);
+                    let signed = if score <= alpha { -bonus } else { bonus };
+
+                    self.history.update_conthist(stm, pt, to, cont1, cont2, cont4, signed);
+                }
             }
         }
 
