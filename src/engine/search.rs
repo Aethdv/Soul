@@ -780,10 +780,11 @@ impl Worker<'_> {
     #[cfg(not(feature = "nocorr"))]
     #[inline]
     fn corrected_eval(&self, raw_eval: i32, ply: usize) -> i32 {
-        let (cont_curr, cont_prev1, cont_prev2, cont_prev3) = cont_corr_contexts(&self.stack[..], ply);
-        let correction = self.history.correction(
-            self.pos.stm, self.pos.pawn_key, self.pos.minor_key, self.pos.major_key, cont_curr, cont_prev1, cont_prev2, cont_prev3,
-        ) / CORRECTION_SCALE;
+        let (ply1, ply2, ply3, ply4) = cont_corr_contexts(&self.stack[..], ply);
+        let correction = self
+            .history
+            .correction(self.pos.stm, self.pos.pawn_key, self.pos.minor_key, self.pos.major_key, ply1, ply2, ply3, ply4)
+            / CORRECTION_SCALE;
 
         (raw_eval + correction).clamp(-(MATE_BOUND - 1), MATE_BOUND - 1)
     }
@@ -1419,10 +1420,9 @@ impl Worker<'_> {
                 || (bound == tt::Bound::Upper && res.best_eval >= static_eval))
         {
             let diff = res.best_eval - static_eval;
-            let (cont_curr, cont_prev1, cont_prev2, cont_prev3) = cont_corr_contexts(&self.stack[..], ply);
+            let (ply1, ply2, ply3, ply4) = cont_corr_contexts(&self.stack[..], ply);
             self.history.update_correction(
-                self.pos.stm, self.pos.pawn_key, self.pos.minor_key, self.pos.major_key, cont_curr, cont_prev1, cont_prev2,
-                cont_prev3, diff, depth,
+                self.pos.stm, self.pos.pawn_key, self.pos.minor_key, self.pos.major_key, ply1, ply2, ply3, ply4, diff, depth,
             );
         }
 

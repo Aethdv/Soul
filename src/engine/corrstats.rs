@@ -13,7 +13,7 @@ use crate::{
     engine::{history::CORRECTION_SCALE, search_params::SearchParams},
 };
 
-const NAMES: [&str; 5] = ["pawn", "minor", "major", "cont", "cont2"];
+const NAMES: [&str; 6] = ["pawn", "minor", "major", "prev", "cont", "cont2"];
 
 #[rustfmt::skip]
 const COLS: [(&str, usize, bool); 8] = [
@@ -32,8 +32,9 @@ pub(super) enum Table {
     Pawn = 0,
     Minor = 1,
     Major = 2,
-    Cont = 3,
-    Cont2 = 4,
+    Prev = 3,
+    Cont = 4,
+    Cont2 = 5,
 }
 
 struct Counters {
@@ -80,6 +81,7 @@ pub(crate) fn report() {
         None,
         Some((sp.minor_corr_weight, placement_weight)),
         Some((sp.major_corr_weight, placement_weight)),
+        Some((sp.corr_prev_weight, CORRECTION_SCALE)),
         Some((sp.cont_corr_weight, CORRECTION_SCALE)),
         Some((sp.cont_corr2_weight, CORRECTION_SCALE)),
     ];

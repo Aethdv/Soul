@@ -28,6 +28,8 @@ pub(crate) struct HistoryParams {
     #[cfg(not(feature = "nocorr"))]
     pub(crate) major_corr_weight: i32,
     #[cfg(not(feature = "nocorr"))]
+    pub(crate) corr_prev_weight:  i32,
+    #[cfg(not(feature = "nocorr"))]
     pub(crate) cont_corr_weight:  i32,
     #[cfg(not(feature = "nocorr"))]
     pub(crate) cont_corr2_weight: i32,
@@ -48,10 +50,12 @@ pub(crate) struct History {
     minor_correction:  CorrectionHistory,
     /// Major placement (rooks + queens, both colors), keyed on `major_key`.
     major_correction:  CorrectionHistory,
+    /// Single-move correction keyed on `(ply - 1)`.
+    corr_prev:         [[[i16; 64]; 6]; 2],
     /// Move-pair correction shared by `(ply - 2, ply - 1)` and `(ply - 4, ply - 1)`.
-    cont_correction:   ContCorrectionHistory,
+    cont_corr:         ContCorrectionHistory,
     /// Move-pair correction keyed on `(ply - 3, ply - 1)`.
-    cont2_correction:  ContCorrectionHistory,
+    cont_corr2:        ContCorrectionHistory,
     /// `[side][attacker][to][victim]` (~8 Elo).
     capt:              CaptureHistory,
     pub(crate) params: HistoryParams,
@@ -98,6 +102,8 @@ impl From<&SearchParams> for HistoryParams {
             minor_corr_weight: sp.minor_corr_weight,
             #[cfg(not(feature = "nocorr"))]
             major_corr_weight: sp.major_corr_weight,
+            #[cfg(not(feature = "nocorr"))]
+            corr_prev_weight: sp.corr_prev_weight,
             #[cfg(not(feature = "nocorr"))]
             cont_corr_weight: sp.cont_corr_weight,
             #[cfg(not(feature = "nocorr"))]
@@ -190,7 +196,7 @@ impl CorrectionHistory {
     #[inline(always)]
     fn update(&mut self, stm: Color, hash: u64, bonus: i32) {
         let entry = &mut self.data[Self::idx(stm, hash)];
-        *entry = apply_correction_gravity(*entry, bonus);
+        *entry = apply_corr_gravity(*entry, bonus);
     }
 }
 
@@ -211,9 +217,7 @@ impl ContCorrectionHistory {
     #[inline(always)]
     fn update(&mut self, stm: Color, prev_pt: PieceType, prev_to: Square, pt: PieceType, to: Square, bonus: i32) {
         let idx = cont_idx(stm, prev_pt, prev_to, pt, to);
-        let entry = &mut self.data[idx];
-        let next = apply_correction_gravity(i32::from(*entry), bonus);
-        *entry = next.clamp(-i32::from(i16::MAX), i32::from(i16::MAX)) as i16;
+        update_corr_i16(&mut self.data[idx], bonus);
     }
 }
 
@@ -222,8 +226,14 @@ impl Default for ContCorrectionHistory {
 }
 
 #[inline(always)]
-fn apply_correction_gravity(e: i32, bonus: i32) -> i32 {
+fn apply_corr_gravity(e: i32, bonus: i32) -> i32 {
     (e + bonus - e * bonus.abs() / CORRECTION_LIMIT).clamp(-CORRECTION_LIMIT, CORRECTION_LIMIT)
+}
+
+#[inline(always)]
+fn update_corr_i16(entry: &mut i16, bonus: i32) {
+    let next = apply_corr_gravity(i32::from(*entry), bonus);
+    *entry = next.clamp(-i32::from(i16::MAX), i32::from(i16::MAX)) as i16;
 }
 
 impl History {
@@ -235,8 +245,9 @@ impl History {
             pawn_correction:  CorrectionHistory::new(),
             minor_correction: CorrectionHistory::new(),
             major_correction: CorrectionHistory::new(),
-            cont_correction:  ContCorrectionHistory::new(),
-            cont2_correction: ContCorrectionHistory::new(),
+            corr_prev:        [[[0; 64]; 6]; 2],
+            cont_corr:        ContCorrectionHistory::new(),
+            cont_corr2:       ContCorrectionHistory::new(),
             capt:             CaptureHistory::new(),
             params:           HistoryParams::default(),
         }
@@ -250,8 +261,9 @@ impl History {
         self.pawn_correction.clear();
         self.minor_correction.clear();
         self.major_correction.clear();
-        self.cont_correction.clear();
-        self.cont2_correction.clear();
+        self.corr_prev = [[[0; 64]; 6]; 2];
+        self.cont_corr.clear();
+        self.cont_corr2.clear();
         self.capt.clear();
     }
 
@@ -336,33 +348,24 @@ impl History {
         pawn_key: u64,
         minor_key: u64,
         major_key: u64,
-        cont_curr: ContContext,
-        cont_prev1: ContContext,
-        cont_prev2: ContContext,
-        cont_prev3: ContContext,
+        ply1: ContContext,
+        ply2: ContContext,
+        ply3: ContContext,
+        ply4: ContContext,
     ) -> i32 {
         let pawn = self.pawn_correction.get(stm, pawn_key);
         let minor = self.minor_correction.get(stm, minor_key);
         let major = self.major_correction.get(stm, major_key);
-        let has_curr = cont_curr.pt != PieceType::None;
-        let has_cont1 = has_curr && cont_prev1.pt != PieceType::None;
-        let has_cont2 = has_curr && cont_prev2.pt != PieceType::None;
-        let has_cont3 = has_curr && cont_prev3.pt != PieceType::None;
-        let cont1 = if has_cont1 {
-            self.cont_correction.get(stm, cont_prev1.pt, cont_prev1.to, cont_curr.pt, cont_curr.to)
-        } else {
-            0
-        };
-        let cont2 = if has_cont2 {
-            self.cont2_correction.get(stm, cont_prev2.pt, cont_prev2.to, cont_curr.pt, cont_curr.to)
-        } else {
-            0
-        };
-        let cont3 = if has_cont3 {
-            self.cont_correction.get(stm, cont_prev3.pt, cont_prev3.to, cont_curr.pt, cont_curr.to)
-        } else {
-            0
-        };
+
+        let has_ply1 = ply1.pt != PieceType::None;
+        let has_ply2 = has_ply1 && ply2.pt != PieceType::None;
+        let has_ply3 = has_ply1 && ply3.pt != PieceType::None;
+        let has_ply4 = has_ply1 && ply4.pt != PieceType::None;
+
+        let prev = if has_ply1 { i32::from(self.corr_prev[stm][ply1.pt][ply1.to]) } else { 0 };
+        let cont1 = if has_ply2 { self.cont_corr.get(stm, ply2.pt, ply2.to, ply1.pt, ply1.to) } else { 0 };
+        let cont2 = if has_ply3 { self.cont_corr2.get(stm, ply3.pt, ply3.to, ply1.pt, ply1.to) } else { 0 };
+        let cont3 = if has_ply4 { self.cont_corr.get(stm, ply4.pt, ply4.to, ply1.pt, ply1.to) } else { 0 };
 
         #[cfg(feature = "corrstats")]
         {
@@ -371,21 +374,25 @@ impl History {
             record_read(Table::Minor, minor);
             record_read(Table::Major, major);
 
-            if has_cont1 {
+            if has_ply1 {
+                record_read(Table::Prev, prev);
+            }
+            if has_ply2 {
                 record_read(Table::Cont, cont1);
             }
-            if has_cont3 {
-                record_read(Table::Cont, cont3);
-            }
-            if has_cont2 {
+            if has_ply3 {
                 record_read(Table::Cont2, cont2);
+            }
+            if has_ply4 {
+                record_read(Table::Cont, cont3);
             }
         }
 
         let placement = (minor * self.params.minor_corr_weight + major * self.params.major_corr_weight)
             / (self.params.minor_corr_weight + self.params.major_corr_weight);
+        let prev = prev * self.params.corr_prev_weight / CORRECTION_SCALE;
         let cont = ((cont1 + cont3) * self.params.cont_corr_weight + cont2 * self.params.cont_corr2_weight) / CORRECTION_SCALE;
-        pawn + placement + cont
+        pawn + placement + prev + cont
     }
 
     #[inline(always)]
@@ -395,10 +402,10 @@ impl History {
         pawn_key: u64,
         minor_key: u64,
         major_key: u64,
-        cont_curr: ContContext,
-        cont_prev1: ContContext,
-        cont_prev2: ContContext,
-        cont_prev3: ContContext,
+        ply1: ContContext,
+        ply2: ContContext,
+        ply3: ContContext,
+        ply4: ContContext,
         diff: i32,
         depth: i32,
     ) {
@@ -411,22 +418,22 @@ impl History {
         self.minor_correction.update(stm, minor_key, bonus);
         self.major_correction.update(stm, major_key, bonus);
 
-        let has_curr = cont_curr.pt != PieceType::None;
-        let has_cont1 = has_curr && cont_prev1.pt != PieceType::None;
-        let has_cont2 = has_curr && cont_prev2.pt != PieceType::None;
-        let has_cont3 = has_curr && cont_prev3.pt != PieceType::None;
+        let has_ply1 = ply1.pt != PieceType::None;
+        let has_ply2 = has_ply1 && ply2.pt != PieceType::None;
+        let has_ply3 = has_ply1 && ply3.pt != PieceType::None;
+        let has_ply4 = has_ply1 && ply4.pt != PieceType::None;
 
-        if has_cont1 {
-            self.cont_correction
-                .update(stm, cont_prev1.pt, cont_prev1.to, cont_curr.pt, cont_curr.to, bonus);
+        if has_ply1 {
+            update_corr_i16(&mut self.corr_prev[stm][ply1.pt][ply1.to], bonus);
         }
-        if has_cont2 {
-            self.cont2_correction
-                .update(stm, cont_prev2.pt, cont_prev2.to, cont_curr.pt, cont_curr.to, bonus);
+        if has_ply2 {
+            self.cont_corr.update(stm, ply2.pt, ply2.to, ply1.pt, ply1.to, bonus);
         }
-        if has_cont3 {
-            self.cont_correction
-                .update(stm, cont_prev3.pt, cont_prev3.to, cont_curr.pt, cont_curr.to, bonus);
+        if has_ply3 {
+            self.cont_corr2.update(stm, ply3.pt, ply3.to, ply1.pt, ply1.to, bonus);
+        }
+        if has_ply4 {
+            self.cont_corr.update(stm, ply4.pt, ply4.to, ply1.pt, ply1.to, bonus);
         }
 
         #[cfg(feature = "corrstats")]
@@ -435,14 +442,17 @@ impl History {
             record_update(Table::Pawn);
             record_update(Table::Minor);
             record_update(Table::Major);
-            if has_cont1 {
+            if has_ply1 {
+                record_update(Table::Prev);
+            }
+            if has_ply2 {
                 record_update(Table::Cont);
             }
-            if has_cont3 {
-                record_update(Table::Cont);
-            }
-            if has_cont2 {
+            if has_ply3 {
                 record_update(Table::Cont2);
+            }
+            if has_ply4 {
+                record_update(Table::Cont);
             }
         }
     }
