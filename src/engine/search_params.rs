@@ -306,6 +306,7 @@ search_params! {
         T (minor_corr_weight, 114,   8),
         T (major_corr_weight, 152,   8),
         T (cont_corr_weight,  256,   0, 512),  // /256
+        T (cont_corr2_weight, 256,   0, 512),  // /256
         T (corr_weight_div,     1,   1,  16),
         T (corr_weight_max,    52,   4, 128),  // ·256
     }

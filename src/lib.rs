@@ -1,3 +1,4 @@
+#![recursion_limit = "256"]
 #![feature(adt_const_params)]
 #![feature(stdarch_const_x86)]
 #![feature(stmt_expr_attributes)]
