@@ -13,7 +13,7 @@ use crate::{
     engine::{history::CORRECTION_SCALE, search_params::SearchParams},
 };
 
-const NAMES: [&str; 4] = ["pawn", "minor", "major", "cont"];
+const NAMES: [&str; 5] = ["pawn", "minor", "major", "cont", "cont2"];
 
 #[rustfmt::skip]
 const COLS: [(&str, usize, bool); 8] = [
@@ -33,6 +33,7 @@ pub(super) enum Table {
     Minor = 1,
     Major = 2,
     Cont = 3,
+    Cont2 = 4,
 }
 
 struct Counters {
@@ -80,6 +81,7 @@ pub(crate) fn report() {
         Some((sp.minor_corr_weight, placement_weight)),
         Some((sp.major_corr_weight, placement_weight)),
         Some((sp.cont_corr_weight, CORRECTION_SCALE)),
+        Some((sp.cont_corr2_weight, CORRECTION_SCALE)),
     ];
     let ansi = io::stdout().is_terminal();
     let gold = if ansi { GOLD_PEN } else { "" };
