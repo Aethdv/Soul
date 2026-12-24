@@ -27,6 +27,8 @@ pub(crate) struct HistoryParams {
     pub(crate) minor_corr_weight: i32,
     #[cfg(not(feature = "nocorr"))]
     pub(crate) major_corr_weight: i32,
+    #[cfg(not(feature = "nocorr"))]
+    pub(crate) cont_corr_weight:  i32,
 }
 
 #[derive(Clone)]
@@ -44,6 +46,8 @@ pub(crate) struct History {
     minor_correction:  CorrectionHistory,
     /// Major placement (rooks + queens, both colors), keyed on `major_key`.
     major_correction:  CorrectionHistory,
+    /// Move-pair correction keyed on `(ply - 2, ply - 1)`.
+    cont_correction:   ContCorrectionHistory,
     /// `[side][attacker][to][victim]` (~8 Elo).
     capt:              CaptureHistory,
     pub(crate) params: HistoryParams,
@@ -72,6 +76,11 @@ struct CorrectionHistory {
     data: Box<[i32]>,
 }
 
+#[derive(Clone)]
+struct ContCorrectionHistory {
+    data: Box<[i16]>,
+}
+
 impl From<&SearchParams> for HistoryParams {
     fn from(sp: &SearchParams) -> Self {
         Self {
@@ -85,6 +94,8 @@ impl From<&SearchParams> for HistoryParams {
             minor_corr_weight: sp.minor_corr_weight,
             #[cfg(not(feature = "nocorr"))]
             major_corr_weight: sp.major_corr_weight,
+            #[cfg(not(feature = "nocorr"))]
+            cont_corr_weight: sp.cont_corr_weight,
         }
     }
 }
@@ -103,24 +114,24 @@ impl ContinuationHistory {
 
     #[inline(always)]
     fn get(&self, stm: Color, prev_pt: PieceType, prev_to: Square, pt: PieceType, to: Square) -> i16 {
-        self.data[Self::idx(stm, prev_pt, prev_to, pt, to)]
+        self.data[cont_idx(stm, prev_pt, prev_to, pt, to)]
     }
 
     #[inline(always)]
     fn get_mut(&mut self, stm: Color, prev_pt: PieceType, prev_to: Square, pt: PieceType, to: Square) -> &mut i16 {
-        let idx = Self::idx(stm, prev_pt, prev_to, pt, to);
+        let idx = cont_idx(stm, prev_pt, prev_to, pt, to);
         &mut self.data[idx]
     }
+}
 
-    #[inline(always)]
-    fn idx(stm: Color, prev_pt: PieceType, prev_to: Square, pt: PieceType, to: Square) -> usize {
-        let mut i = stm as usize;
-        i = i * 6 + prev_pt as usize;
-        i = i * 64 + prev_to.0 as usize;
-        i = i * 6 + pt as usize;
-        i = i * 64 + to.0 as usize;
-        i
-    }
+#[inline(always)]
+fn cont_idx(stm: Color, prev_pt: PieceType, prev_to: Square, pt: PieceType, to: Square) -> usize {
+    let mut i = stm as usize;
+    i = i * 6 + prev_pt as usize;
+    i = i * 64 + prev_to.0 as usize;
+    i = i * 6 + pt as usize;
+    i = i * 64 + to.0 as usize;
+    i
 }
 
 impl Default for ContinuationHistory {
@@ -173,13 +184,40 @@ impl CorrectionHistory {
     #[inline(always)]
     fn update(&mut self, stm: Color, hash: u64, bonus: i32) {
         let entry = &mut self.data[Self::idx(stm, hash)];
-        let e = *entry;
-        *entry = (e + bonus - e * bonus.abs() / CORRECTION_LIMIT).clamp(-CORRECTION_LIMIT, CORRECTION_LIMIT);
+        *entry = apply_correction_gravity(*entry, bonus);
     }
 }
 
 impl Default for CorrectionHistory {
     fn default() -> Self { Self::new() }
+}
+
+impl ContCorrectionHistory {
+    fn new() -> Self { Self { data: vec![0; 2 * 6 * 64 * 6 * 64].into_boxed_slice() } }
+    fn clear(&mut self) { self.data.fill(0); }
+
+    #[cfg(not(feature = "nocorr"))]
+    #[inline(always)]
+    fn get(&self, stm: Color, prev_pt: PieceType, prev_to: Square, pt: PieceType, to: Square) -> i32 {
+        i32::from(self.data[cont_idx(stm, prev_pt, prev_to, pt, to)])
+    }
+
+    #[inline(always)]
+    fn update(&mut self, stm: Color, prev_pt: PieceType, prev_to: Square, pt: PieceType, to: Square, bonus: i32) {
+        let idx = cont_idx(stm, prev_pt, prev_to, pt, to);
+        let entry = &mut self.data[idx];
+        let next = apply_correction_gravity(i32::from(*entry), bonus);
+        *entry = next.clamp(-i32::from(i16::MAX), i32::from(i16::MAX)) as i16;
+    }
+}
+
+impl Default for ContCorrectionHistory {
+    fn default() -> Self { Self::new() }
+}
+
+#[inline(always)]
+fn apply_correction_gravity(e: i32, bonus: i32) -> i32 {
+    (e + bonus - e * bonus.abs() / CORRECTION_LIMIT).clamp(-CORRECTION_LIMIT, CORRECTION_LIMIT)
 }
 
 impl History {
@@ -191,6 +229,7 @@ impl History {
             pawn_correction:  CorrectionHistory::new(),
             minor_correction: CorrectionHistory::new(),
             major_correction: CorrectionHistory::new(),
+            cont_correction:  ContCorrectionHistory::new(),
             capt:             CaptureHistory::new(),
             params:           HistoryParams::default(),
         }
@@ -204,6 +243,7 @@ impl History {
         self.pawn_correction.clear();
         self.minor_correction.clear();
         self.major_correction.clear();
+        self.cont_correction.clear();
         self.capt.clear();
     }
 
@@ -282,10 +322,23 @@ impl History {
     /// estimates of the same placement error, so average rather than sum them.
     #[cfg(not(feature = "nocorr"))]
     #[inline(always)]
-    pub(super) fn correction(&self, stm: Color, pawn_key: u64, minor_key: u64, major_key: u64) -> i32 {
+    pub(super) fn correction(
+        &self,
+        stm: Color,
+        pawn_key: u64,
+        minor_key: u64,
+        major_key: u64,
+        cont_prev: ContContext,
+        cont_curr: ContContext,
+    ) -> i32 {
         let pawn = self.pawn_correction.get(stm, pawn_key);
         let minor = self.minor_correction.get(stm, minor_key);
         let major = self.major_correction.get(stm, major_key);
+        let cont = if cont_prev.pt != PieceType::None && cont_curr.pt != PieceType::None {
+            self.cont_correction.get(stm, cont_prev.pt, cont_prev.to, cont_curr.pt, cont_curr.to)
+        } else {
+            0
+        };
 
         #[cfg(feature = "corrstats")]
         {
@@ -293,15 +346,28 @@ impl History {
             record_read(Table::Pawn, pawn);
             record_read(Table::Minor, minor);
             record_read(Table::Major, major);
+            if cont_prev.pt != PieceType::None && cont_curr.pt != PieceType::None {
+                record_read(Table::Cont, cont);
+            }
         }
 
         let placement = (minor * self.params.minor_corr_weight + major * self.params.major_corr_weight)
             / (self.params.minor_corr_weight + self.params.major_corr_weight);
-        pawn + placement
+        pawn + placement + cont * self.params.cont_corr_weight / CORRECTION_SCALE
     }
 
     #[inline(always)]
-    pub(super) fn update_correction(&mut self, stm: Color, pawn_key: u64, minor_key: u64, major_key: u64, diff: i32, depth: i32) {
+    pub(super) fn update_correction(
+        &mut self,
+        stm: Color,
+        pawn_key: u64,
+        minor_key: u64,
+        major_key: u64,
+        cont_prev: ContContext,
+        cont_curr: ContContext,
+        diff: i32,
+        depth: i32,
+    ) {
         let weight = ((1 + depth) * (1 + depth) / self.params.corr_weight_div).min(self.params.corr_weight_max);
         // we cap the per-update step so that we are not risking a single tactical outlier slamming an entry.
         let max_bonus = CORRECTION_LIMIT / 8;
@@ -311,12 +377,21 @@ impl History {
         self.minor_correction.update(stm, minor_key, bonus);
         self.major_correction.update(stm, major_key, bonus);
 
+        let has_cont = cont_prev.pt != PieceType::None && cont_curr.pt != PieceType::None;
+        if has_cont {
+            self.cont_correction
+                .update(stm, cont_prev.pt, cont_prev.to, cont_curr.pt, cont_curr.to, bonus);
+        }
+
         #[cfg(feature = "corrstats")]
         {
             use crate::engine::corrstats::{Table, record_update};
             record_update(Table::Pawn);
             record_update(Table::Minor);
             record_update(Table::Major);
+            if has_cont {
+                record_update(Table::Cont);
+            }
         }
     }
 
