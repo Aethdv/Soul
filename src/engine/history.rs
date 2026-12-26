@@ -9,7 +9,7 @@ const CORRECTION_SIZE: usize = 16384;
 pub(super) const CORRECTION_SCALE: i32 = 256;
 pub(super) const CORRECTION_LIMIT: i32 = 128 * CORRECTION_SCALE;
 
-const _: () = assert!(CORRECTION_SIZE.is_power_of_two());
+const _: () = assert!(CORRECTION_SIZE.is_power_of_two() && CORRECTION_SIZE <= u16::MAX as usize + 1);
 
 /// Continuation table indices for [n-1, n-2, n-4] plies back.
 const CONT_SLOTS: [usize; 3] = [0, 1, 1];
@@ -17,43 +17,47 @@ const CONT_SLOTS: [usize; 3] = [0, 1, 1];
 /// Gravity caps must be positive and fit in `i16`.
 #[derive(Clone, Copy)]
 pub(crate) struct HistoryParams {
-    pub(crate) quiet_cap:         i32,
-    pub(crate) butterfly_cap:     i32,
-    pub(crate) cont_cap:          i32,
-    pub(crate) capt_cap:          i32,
-    pub(crate) corr_weight_div:   i32,
-    pub(crate) corr_weight_max:   i32,
+    pub(crate) quiet_cap:            i32,
+    pub(crate) butterfly_cap:        i32,
+    pub(crate) cont_cap:             i32,
+    pub(crate) capt_cap:             i32,
+    pub(crate) corr_weight_div:      i32,
+    pub(crate) corr_weight_max:      i32,
     #[cfg(not(feature = "nocorr"))]
-    pub(crate) minor_corr_weight: i32,
+    pub(crate) minor_corr_weight:    i32,
     #[cfg(not(feature = "nocorr"))]
-    pub(crate) major_corr_weight: i32,
+    pub(crate) major_corr_weight:    i32,
     #[cfg(not(feature = "nocorr"))]
-    pub(crate) cont_corr_weight:  i32,
+    pub(crate) non_pawn_corr_weight: i32,
     #[cfg(not(feature = "nocorr"))]
-    pub(crate) cont_corr2_weight: i32,
+    pub(crate) cont_corr_weight:     i32,
+    #[cfg(not(feature = "nocorr"))]
+    pub(crate) cont_corr2_weight:    i32,
 }
 
 #[derive(Clone)]
 pub(crate) struct History {
     /// `[side][piece][to_square]`.
-    quiet:             [[[i16; 64]; 6]; 2],
+    quiet: [[[i16; 64]; 6]; 2],
     /// `[side][from_atk][to_atk][from · 64 + to]` (~35 Elo).
-    butterfly:         [[[[i16; 4096]; 2]; 2]; 2],
+    butterfly: [[[[i16; 4096]; 2]; 2]; 2],
     /// Slot 0 is n-1 (~13 Elo); slot 1 is shared by n-2 (~3 Elo) and n-4 (~3 Elo).
-    cont:              [ContinuationHistory; 2],
+    cont: [ContinuationHistory; 2],
     /// Pawn structure correction, keyed on `pawn_key` (~53 Elo).
-    pawn_correction:   CorrectionHistory,
+    pawn_correction: CorrectionHistory,
     /// Minor placement (knights + bishops, both colors), keyed on `minor_key`.
     /// Minor and major together ~23 Elo.
-    minor_correction:  CorrectionHistory,
+    minor_correction: CorrectionHistory,
     /// Major placement (rooks + queens, both colors), keyed on `major_key`.
-    major_correction:  CorrectionHistory,
+    major_correction: CorrectionHistory,
+    /// Per-color non-pawn pieces including kings, keyed on `non_pawn_key[color]`.
+    non_pawn_correction: [CorrectionHistory; 2],
     /// Move-pair correction shared by `(ply - 2, ply - 1)` and `(ply - 4, ply - 1)`.
-    cont_correction:   ContCorrectionHistory,
+    cont_correction: ContCorrectionHistory,
     /// Move-pair correction shared by `(ply - 3, ply - 1)` and `(ply - 5, ply - 1)`.
-    cont2_correction:  ContCorrectionHistory,
+    cont2_correction: ContCorrectionHistory,
     /// `[side][attacker][to][victim]` (~8 Elo).
-    capt:              CaptureHistory,
+    capt: CaptureHistory,
     pub(crate) params: HistoryParams,
 }
 
@@ -98,6 +102,8 @@ impl From<&SearchParams> for HistoryParams {
             minor_corr_weight: sp.minor_corr_weight,
             #[cfg(not(feature = "nocorr"))]
             major_corr_weight: sp.major_corr_weight,
+            #[cfg(not(feature = "nocorr"))]
+            non_pawn_corr_weight: sp.non_pawn_corr_weight,
             #[cfg(not(feature = "nocorr"))]
             cont_corr_weight: sp.cont_corr_weight,
             #[cfg(not(feature = "nocorr"))]
@@ -229,16 +235,17 @@ fn apply_correction_gravity(e: i32, bonus: i32) -> i32 {
 impl History {
     pub(crate) fn new() -> Self {
         Self {
-            quiet:            [[[0; 64]; 6]; 2],
-            butterfly:        [[[[0; 4096]; 2]; 2]; 2],
-            cont:             [ContinuationHistory::new(), ContinuationHistory::new()],
-            pawn_correction:  CorrectionHistory::new(),
+            quiet: [[[0; 64]; 6]; 2],
+            butterfly: [[[[0; 4096]; 2]; 2]; 2],
+            cont: [ContinuationHistory::new(), ContinuationHistory::new()],
+            pawn_correction: CorrectionHistory::new(),
             minor_correction: CorrectionHistory::new(),
             major_correction: CorrectionHistory::new(),
-            cont_correction:  ContCorrectionHistory::new(),
+            non_pawn_correction: [CorrectionHistory::new(), CorrectionHistory::new()],
+            cont_correction: ContCorrectionHistory::new(),
             cont2_correction: ContCorrectionHistory::new(),
-            capt:             CaptureHistory::new(),
-            params:           HistoryParams::default(),
+            capt: CaptureHistory::new(),
+            params: HistoryParams::default(),
         }
     }
 
@@ -250,6 +257,8 @@ impl History {
         self.pawn_correction.clear();
         self.minor_correction.clear();
         self.major_correction.clear();
+        self.non_pawn_correction[0].clear();
+        self.non_pawn_correction[1].clear();
         self.cont_correction.clear();
         self.cont2_correction.clear();
         self.capt.clear();
@@ -334,8 +343,9 @@ impl History {
         &self,
         stm: Color,
         pawn_key: u64,
-        minor_key: u64,
-        major_key: u64,
+        minor_key: u16,
+        major_key: u16,
+        non_pawn_key: [u16; 2],
         cont_curr: ContContext,
         cont_prev1: ContContext,
         cont_prev2: ContContext,
@@ -343,8 +353,10 @@ impl History {
         cont_prev4: ContContext,
     ) -> i32 {
         let pawn = self.pawn_correction.get(stm, pawn_key);
-        let minor = self.minor_correction.get(stm, minor_key);
-        let major = self.major_correction.get(stm, major_key);
+        let minor = self.minor_correction.get(stm, u64::from(minor_key));
+        let major = self.major_correction.get(stm, u64::from(major_key));
+        let non_pawn_w = self.non_pawn_correction[Color::White].get(stm, u64::from(non_pawn_key[Color::White]));
+        let non_pawn_b = self.non_pawn_correction[Color::Black].get(stm, u64::from(non_pawn_key[Color::Black]));
         let has_curr = cont_curr.pt != PieceType::None;
         let has_cont1 = has_curr && cont_prev1.pt != PieceType::None;
         let has_cont2 = has_curr && cont_prev2.pt != PieceType::None;
@@ -377,6 +389,8 @@ impl History {
             record_read(Table::Pawn, pawn);
             record_read(Table::Minor, minor);
             record_read(Table::Major, major);
+            record_read(Table::NonPawn, non_pawn_w);
+            record_read(Table::NonPawn, non_pawn_b);
 
             if has_cont1 {
                 record_read(Table::Cont, cont1);
@@ -394,9 +408,10 @@ impl History {
 
         let placement = (minor * self.params.minor_corr_weight + major * self.params.major_corr_weight)
             / (self.params.minor_corr_weight + self.params.major_corr_weight);
+        let non_pawn = (non_pawn_w + non_pawn_b) * self.params.non_pawn_corr_weight / CORRECTION_SCALE;
         let cont =
             ((cont1 + cont3) * self.params.cont_corr_weight + (cont2 + cont4) * self.params.cont_corr2_weight) / CORRECTION_SCALE;
-        pawn + placement + cont
+        pawn + placement + non_pawn + cont
     }
 
     #[inline(always)]
@@ -404,8 +419,9 @@ impl History {
         &mut self,
         stm: Color,
         pawn_key: u64,
-        minor_key: u64,
-        major_key: u64,
+        minor_key: u16,
+        major_key: u16,
+        non_pawn_key: [u16; 2],
         cont_curr: ContContext,
         cont_prev1: ContContext,
         cont_prev2: ContContext,
@@ -420,8 +436,10 @@ impl History {
         let bonus = (diff * weight).clamp(-max_bonus, max_bonus);
 
         self.pawn_correction.update(stm, pawn_key, bonus);
-        self.minor_correction.update(stm, minor_key, bonus);
-        self.major_correction.update(stm, major_key, bonus);
+        self.minor_correction.update(stm, u64::from(minor_key), bonus);
+        self.major_correction.update(stm, u64::from(major_key), bonus);
+        self.non_pawn_correction[Color::White].update(stm, u64::from(non_pawn_key[Color::White]), bonus);
+        self.non_pawn_correction[Color::Black].update(stm, u64::from(non_pawn_key[Color::Black]), bonus);
 
         let has_curr = cont_curr.pt != PieceType::None;
         let has_cont1 = has_curr && cont_prev1.pt != PieceType::None;
@@ -452,6 +470,8 @@ impl History {
             record_update(Table::Pawn);
             record_update(Table::Minor);
             record_update(Table::Major);
+            record_update(Table::NonPawn);
+            record_update(Table::NonPawn);
             if has_cont1 {
                 record_update(Table::Cont);
             }
