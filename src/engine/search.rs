@@ -752,7 +752,10 @@ fn cont_contexts(stack: &[Stack], ply: usize) -> (ContContext, ContContext, Cont
 }
 
 #[inline(always)]
-fn cont_corr_contexts(stack: &[Stack], ply: usize) -> (ContContext, ContContext, ContContext, ContContext, ContContext) {
+fn cont_corr_contexts(
+    stack: &[Stack],
+    ply: usize,
+) -> (ContContext, ContContext, ContContext, ContContext, ContContext, ContContext) {
     let at = |back: usize| {
         if ply >= back {
             ContContext { pt: stack[ply - back].moved_pt, to: stack[ply - back].moved_to }
@@ -761,7 +764,7 @@ fn cont_corr_contexts(stack: &[Stack], ply: usize) -> (ContContext, ContContext,
         }
     };
 
-    (at(1), at(2), at(3), at(4), at(5))
+    (at(1), at(2), at(3), at(4), at(5), at(6))
 }
 
 impl Worker<'_> {
@@ -780,10 +783,10 @@ impl Worker<'_> {
     #[cfg(not(feature = "nocorr"))]
     #[inline]
     fn corrected_eval(&self, raw_eval: i32, ply: usize) -> i32 {
-        let (cont_curr, cont_prev1, cont_prev2, cont_prev3, cont_prev4) = cont_corr_contexts(&self.stack[..], ply);
+        let (cont_curr, cont_prev1, cont_prev2, cont_prev3, cont_prev4, cont_prev5) = cont_corr_contexts(&self.stack[..], ply);
         let correction = self.history.correction(
             self.pos.stm, self.pos.pawn_key, self.pos.minor_key, self.pos.major_key, cont_curr, cont_prev1, cont_prev2, cont_prev3,
-            cont_prev4,
+            cont_prev4, cont_prev5,
         ) / CORRECTION_SCALE;
 
         (raw_eval + correction).clamp(-(MATE_BOUND - 1), MATE_BOUND - 1)
@@ -1420,10 +1423,10 @@ impl Worker<'_> {
                 || (bound == tt::Bound::Upper && res.best_eval >= static_eval))
         {
             let diff = res.best_eval - static_eval;
-            let (cont_curr, cont_prev1, cont_prev2, cont_prev3, cont_prev4) = cont_corr_contexts(&self.stack[..], ply);
+            let (cont_curr, cont_prev1, cont_prev2, cont_prev3, cont_prev4, cont_prev5) = cont_corr_contexts(&self.stack[..], ply);
             self.history.update_correction(
                 self.pos.stm, self.pos.pawn_key, self.pos.minor_key, self.pos.major_key, cont_curr, cont_prev1, cont_prev2,
-                cont_prev3, cont_prev4, diff, depth,
+                cont_prev3, cont_prev4, cont_prev5, diff, depth,
             );
         }
 
