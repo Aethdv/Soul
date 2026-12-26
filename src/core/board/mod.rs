@@ -57,7 +57,7 @@ const CASTLE_B_QS_CHECK: [u8; 3] = [60, 59, 58]; // e8, d8, c8
 const _: () = {
     use std::mem::{align_of, offset_of, size_of};
 
-    assert!(size_of::<Position>() == 192, "Position must be exactly 192 bytes");
+    assert!(size_of::<Position>() == 256, "Position must be exactly 256 bytes");
     assert!(align_of::<Position>() == 64, "Position must be 64-byte aligned");
 
     assert!(offset_of!(Position, role_bb) == 0);
@@ -66,17 +66,18 @@ const _: () = {
     assert!(offset_of!(Position, pawn_key) == 72);
     assert!(offset_of!(Position, minor_key) == 80);
     assert!(offset_of!(Position, major_key) == 88);
-    assert!(offset_of!(Position, occ) == 96);
-    assert!(offset_of!(Position, castling_rooks) == 104);
-    assert!(offset_of!(Position, castling_rights) == 108);
-    assert!(offset_of!(Position, stm) == 109);
-    assert!(offset_of!(Position, halfmove_clock) == 110);
-    assert!(offset_of!(Position, frc_notation) == 111);
-    assert!(offset_of!(Position, en_passant) == 112);
-    assert!(offset_of!(Position, fullmove_number) == 114);
+    assert!(offset_of!(Position, non_pawn_key) == 96);
+    assert!(offset_of!(Position, occ) == 112);
+    assert!(offset_of!(Position, castling_rooks) == 120);
+    assert!(offset_of!(Position, castling_rights) == 124);
+    assert!(offset_of!(Position, stm) == 125);
+    assert!(offset_of!(Position, halfmove_clock) == 126);
+    assert!(offset_of!(Position, frc_notation) == 127);
     assert!(offset_of!(Position, pieces) == 128);
+    assert!(offset_of!(Position, en_passant) == 192);
+    assert!(offset_of!(Position, fullmove_number) == 194);
 
-    assert!(size_of::<StateInfo>() == 40, "StateInfo must be exactly 40 bytes");
+    assert!(size_of::<StateInfo>() == 56, "StateInfo must be exactly 56 bytes");
     assert!(align_of::<StateInfo>() == 8);
 };
 
@@ -90,16 +91,17 @@ pub struct Position {
     pub(crate) pawn_key: u64,               // 8 B,  offset 72..80
     pub(crate) minor_key: u64,              // 8 B,  offset 80..88
     pub(crate) major_key: u64,              // 8 B,  offset 88..96
-    pub(crate) occ: Bitboard,               // 8 B,  offset 96..104
-    pub(crate) castling_rooks: [Square; 4], // 4 B,  offset 104..108
-    pub(crate) castling_rights: u8,         // 1 B,  offset 108
-    pub(crate) stm: Color,                  // 1 B,  offset 109
-    pub(crate) halfmove_clock: u8,          // 1 B,  offset 110
-    pub(crate) frc_notation: bool,          // 1 B,  offset 111
-    pub(crate) en_passant: Option<Square>,  // 2 B,  offset 112..114
-    pub(crate) fullmove_number: u16,        // 2 B,  offset 114..116
-    pub(crate) _pad: [u8; 12],              // 12 B, offset 116..128
+    pub(crate) non_pawn_key: [u64; 2],      // 16 B, offset 96..112
+    pub(crate) occ: Bitboard,               // 8 B,  offset 112..120
+    pub(crate) castling_rooks: [Square; 4], // 4 B,  offset 120..124
+    pub(crate) castling_rights: u8,         // 1 B,  offset 124
+    pub(crate) stm: Color,                  // 1 B,  offset 125
+    pub(crate) halfmove_clock: u8,          // 1 B,  offset 126
+    pub(crate) frc_notation: bool,          // 1 B,  offset 127
     pub(crate) pieces: [PieceType; 64],     // 64 B, offset 128..192
+    pub(crate) en_passant: Option<Square>,  // 2 B,  offset 192..194
+    pub(crate) fullmove_number: u16,        // 2 B,  offset 194..196
+    pub(crate) _pad: [u8; 60],              // 60 B, offset 196..256
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -109,6 +111,7 @@ pub(crate) struct StateInfo {
     pub(crate) pawn_key:        u64,
     pub(crate) minor_key:       u64,
     pub(crate) major_key:       u64,
+    pub(crate) non_pawn_key:    [u64; 2],
     pub(crate) en_passant:      Option<Square>,
     pub(crate) castling_rights: u8,
     pub(crate) captured:        PieceType,
@@ -126,6 +129,7 @@ impl Position {
             pawn_key:        0,
             minor_key:       0,
             major_key:       0,
+            non_pawn_key:    [0; 2],
             pieces:          [PieceType::None; 64],
             castling_rooks:  [Square(0); 4],
             castling_rights: 0,
@@ -134,7 +138,7 @@ impl Position {
             en_passant:      None,
             frc_notation:    false,
             fullmove_number: 1,
-            _pad:            [0; 12],
+            _pad:            [0; 60],
         };
 
         pos.hash = pos.calc_zobrist();
@@ -169,6 +173,7 @@ impl Position {
             pawn_key:        self.pawn_key,
             minor_key:       self.minor_key,
             major_key:       self.major_key,
+            non_pawn_key:    self.non_pawn_key,
             en_passant:      self.en_passant,
             castling_rights: self.castling_rights,
             captured:        PieceType::None,
@@ -193,6 +198,7 @@ impl Position {
         self.pawn_key = info.pawn_key;
         self.minor_key = info.minor_key;
         self.major_key = info.major_key;
+        self.non_pawn_key = info.non_pawn_key;
         self.en_passant = info.en_passant;
         self.halfmove_clock = info.halfmove_clock;
         self.fullmove_number = info.fullmove_number;
@@ -469,6 +475,7 @@ impl Position {
         self.pawn_key = self.calc_pawn_hash();
         self.minor_key = self.calc_minor_hash();
         self.major_key = self.calc_major_hash();
+        self.non_pawn_key = [self.calc_non_pawn_hash(Color::White), self.calc_non_pawn_hash(Color::Black)];
     }
 
     pub(crate) fn calc_zobrist(&self) -> u64 {
@@ -495,6 +502,9 @@ impl Position {
     }
     pub(crate) fn calc_major_hash(&self) -> u64 {
         self.calc_subset_hash(self.role_bb[PieceType::Rook] | self.role_bb[PieceType::Queen])
+    }
+    pub(crate) fn calc_non_pawn_hash(&self, color: Color) -> u64 {
+        self.calc_subset_hash(self.side_bb[color] & !self.role_bb[PieceType::Pawn])
     }
 
     fn calc_subset_hash(&self, pieces: Bitboard) -> u64 {
