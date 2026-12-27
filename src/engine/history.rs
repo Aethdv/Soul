@@ -436,10 +436,15 @@ impl History {
         let bonus = (diff * weight).clamp(-max_bonus, max_bonus);
 
         self.pawn_correction.update(stm, pawn_key, bonus);
+        self.pawn_correction.update(!stm, pawn_key, -bonus / 2);
         self.minor_correction.update(stm, u64::from(minor_key), bonus);
+        self.minor_correction.update(!stm, u64::from(minor_key), -bonus / 2);
         self.major_correction.update(stm, u64::from(major_key), bonus);
+        self.major_correction.update(!stm, u64::from(major_key), -bonus / 2);
         self.non_pawn_correction[Color::White].update(stm, u64::from(non_pawn_key[Color::White]), bonus);
+        self.non_pawn_correction[Color::White].update(!stm, u64::from(non_pawn_key[Color::White]), -bonus / 2);
         self.non_pawn_correction[Color::Black].update(stm, u64::from(non_pawn_key[Color::Black]), bonus);
+        self.non_pawn_correction[Color::Black].update(!stm, u64::from(non_pawn_key[Color::Black]), -bonus / 2);
 
         let has_curr = cont_curr.pt != PieceType::None;
         let has_cont1 = has_curr && cont_prev1.pt != PieceType::None;
