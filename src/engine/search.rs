@@ -775,18 +775,38 @@ impl Worker<'_> {
 
     #[cfg(feature = "nocorr")]
     #[inline]
-    fn corrected_eval(&self, raw_eval: i32, _ply: usize) -> i32 { raw_eval.clamp(-(MATE_BOUND - 1), MATE_BOUND - 1) }
+    fn corrected_eval(&self, raw_eval: i32, _ply: usize, _threatened: Bitboard) -> i32 {
+        raw_eval.clamp(-(MATE_BOUND - 1), MATE_BOUND - 1)
+    }
 
     #[cfg(not(feature = "nocorr"))]
     #[inline]
-    fn corrected_eval(&self, raw_eval: i32, ply: usize) -> i32 {
+    fn corrected_eval(&self, raw_eval: i32, ply: usize, threatened: Bitboard) -> i32 {
         let (cont_curr, cont_prev1, cont_prev2, cont_prev3, cont_prev4) = cont_corr_contexts(&self.stack[..], ply);
         let correction = self.history.correction(
-            self.pos.stm, self.pos.pawn_key, self.pos.minor_key, self.pos.major_key, self.pos.non_pawn_key, cont_curr, cont_prev1,
-            cont_prev2, cont_prev3, cont_prev4,
+            self.pos.stm,
+            self.pos.pawn_key,
+            self.pos.minor_key,
+            self.pos.major_key,
+            self.pos.non_pawn_key,
+            threatened,
+            cont_curr,
+            cont_prev1,
+            cont_prev2,
+            cont_prev3,
+            cont_prev4,
         ) / CORRECTION_SCALE;
 
         (raw_eval + correction).clamp(-(MATE_BOUND - 1), MATE_BOUND - 1)
+    }
+
+    #[inline(always)]
+    fn threatened_non_pawns(&self, opp_threats: Bitboard) -> Bitboard {
+        let stm = self.pos.stm;
+        let opp = stm.opposite();
+        let us_threats = self.xb_attacked_squares(stm);
+        let non_pawns = !self.pos.role_bb[PieceType::Pawn];
+        ((opp_threats & self.pos.side_bb[stm]) | (us_threats & self.pos.side_bb[opp])) & non_pawns
     }
 
     /// At MAX_PLY, checked positions score as draws because there is no room to search an evasion.
@@ -795,7 +815,8 @@ impl Worker<'_> {
             return draw_score(nodes);
         }
         let raw_eval = self.evaluate();
-        self.corrected_eval(raw_eval, ply)
+        let threatened = self.threatened_non_pawns(self.xb_attacked_squares(!self.pos.stm));
+        self.corrected_eval(raw_eval, ply, threatened)
     }
 
     /// We do negamax instead of minimax because the zero-sum symmetry folds both
@@ -903,7 +924,9 @@ impl Worker<'_> {
         // .-- Correction History
         // | The same pawn or piece structure can make static eval consistently too high or low.
         // | Correction history learns that bias from the gap between static eval and search score.
-        let static_eval = if in_check { tt::SCORE_NONE } else { self.corrected_eval(raw_static_eval, ply) };
+        let threats = self.xb_attacked_squares(!self.pos.stm);
+        let threatened = if in_check { Bitboard(0) } else { self.threatened_non_pawns(threats) };
+        let static_eval = if in_check { tt::SCORE_NONE } else { self.corrected_eval(raw_static_eval, ply, threatened) };
 
         // Positions in check have no static eval, but we still need the previous
         // one to judge whether that side's next position is improving.
@@ -1133,7 +1156,6 @@ impl Worker<'_> {
         } else {
             let stm = self.pos.stm;
             let opp = stm.opposite();
-            let threats = self.xb_attacked_squares(opp);
             let ksq = pins.king(stm);
             let pinned = pins.pinned(stm);
 
@@ -1422,8 +1444,19 @@ impl Worker<'_> {
             let diff = res.best_eval - static_eval;
             let (cont_curr, cont_prev1, cont_prev2, cont_prev3, cont_prev4) = cont_corr_contexts(&self.stack[..], ply);
             self.history.update_correction(
-                self.pos.stm, self.pos.pawn_key, self.pos.minor_key, self.pos.major_key, self.pos.non_pawn_key, cont_curr,
-                cont_prev1, cont_prev2, cont_prev3, cont_prev4, diff, depth,
+                self.pos.stm,
+                self.pos.pawn_key,
+                self.pos.minor_key,
+                self.pos.major_key,
+                self.pos.non_pawn_key,
+                threatened,
+                cont_curr,
+                cont_prev1,
+                cont_prev2,
+                cont_prev3,
+                cont_prev4,
+                diff,
+                depth,
             );
         }
 
@@ -1725,6 +1758,7 @@ impl Worker<'_> {
         let in_check = checkers.is_not_empty();
         let stm = self.pos.stm;
         let opp = stm.opposite();
+        let threatened = if in_check { Bitboard(0) } else { self.threatened_non_pawns(self.xb_attacked_squares(opp)) };
 
         // .-- QSearch Evaluations & Evasions
         // | In check there is no stand-pat; the picker must generate every legal evasion.
@@ -1734,7 +1768,7 @@ impl Worker<'_> {
             qs_tt.eval
         } else {
             let phase = extract_phase(&self.accumulator);
-            let lazy = self.corrected_eval(evaluate_psqt(&self.pos, &self.accumulator, phase), ply);
+            let lazy = self.corrected_eval(evaluate_psqt(&self.pos, &self.accumulator, phase), ply, threatened);
             let lazy_floor = lazy - lazy_eval_margin(&self.pos, phase, sp); // ~1 Elo
             if lazy_floor >= beta {
                 #[cfg(feature = "mvpstats")]
@@ -1747,7 +1781,7 @@ impl Worker<'_> {
         let mut best_eval = if in_check {
             -INF
         } else {
-            let eval = self.corrected_eval(raw_eval, ply);
+            let eval = self.corrected_eval(raw_eval, ply, threatened);
             let stand_pat = if is_mate(qs_tt.score) { eval } else { tt::clamp_to_bound(qs_tt.bound, qs_tt.score, eval) };
             if stand_pat >= beta {
                 #[cfg(feature = "mvpstats")]

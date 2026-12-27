@@ -30,6 +30,8 @@ pub(crate) struct HistoryParams {
     #[cfg(not(feature = "nocorr"))]
     pub(crate) non_pawn_corr_weight: i32,
     #[cfg(not(feature = "nocorr"))]
+    pub(crate) threats_corr_weight:  i32,
+    #[cfg(not(feature = "nocorr"))]
     pub(crate) cont_corr_weight:     i32,
     #[cfg(not(feature = "nocorr"))]
     pub(crate) cont_corr2_weight:    i32,
@@ -52,6 +54,8 @@ pub(crate) struct History {
     major_correction: CorrectionHistory,
     /// Per-color non-pawn pieces including kings, keyed on `non_pawn_key[color]`.
     non_pawn_correction: [CorrectionHistory; 2],
+    /// Threatened non-pawn pieces of both sides, keyed on hashed attacked squares.
+    threats_correction: CorrectionHistory,
     /// Move-pair correction shared by `(ply - 2, ply - 1)` and `(ply - 4, ply - 1)`.
     cont_correction: ContCorrectionHistory,
     /// Move-pair correction shared by `(ply - 3, ply - 1)` and `(ply - 5, ply - 1)`.
@@ -104,6 +108,8 @@ impl From<&SearchParams> for HistoryParams {
             major_corr_weight: sp.major_corr_weight,
             #[cfg(not(feature = "nocorr"))]
             non_pawn_corr_weight: sp.non_pawn_corr_weight,
+            #[cfg(not(feature = "nocorr"))]
+            threats_corr_weight: sp.threats_corr_weight,
             #[cfg(not(feature = "nocorr"))]
             cont_corr_weight: sp.cont_corr_weight,
             #[cfg(not(feature = "nocorr"))]
@@ -242,6 +248,7 @@ impl History {
             minor_correction: CorrectionHistory::new(),
             major_correction: CorrectionHistory::new(),
             non_pawn_correction: [CorrectionHistory::new(), CorrectionHistory::new()],
+            threats_correction: CorrectionHistory::new(),
             cont_correction: ContCorrectionHistory::new(),
             cont2_correction: ContCorrectionHistory::new(),
             capt: CaptureHistory::new(),
@@ -259,6 +266,7 @@ impl History {
         self.major_correction.clear();
         self.non_pawn_correction[0].clear();
         self.non_pawn_correction[1].clear();
+        self.threats_correction.clear();
         self.cont_correction.clear();
         self.cont2_correction.clear();
         self.capt.clear();
@@ -346,6 +354,7 @@ impl History {
         minor_key: u16,
         major_key: u16,
         non_pawn_key: [u16; 2],
+        threatened: Bitboard,
         cont_curr: ContContext,
         cont_prev1: ContContext,
         cont_prev2: ContContext,
@@ -357,6 +366,8 @@ impl History {
         let major = self.major_correction.get(stm, u64::from(major_key));
         let non_pawn_w = self.non_pawn_correction[Color::White].get(stm, u64::from(non_pawn_key[Color::White]));
         let non_pawn_b = self.non_pawn_correction[Color::Black].get(stm, u64::from(non_pawn_key[Color::Black]));
+        let has_threats = threatened.is_not_empty();
+        let threats = if has_threats { self.threats_correction.get(stm, mix_threats(threatened)) } else { 0 };
         let has_curr = cont_curr.pt != PieceType::None;
         let has_cont1 = has_curr && cont_prev1.pt != PieceType::None;
         let has_cont2 = has_curr && cont_prev2.pt != PieceType::None;
@@ -391,6 +402,9 @@ impl History {
             record_read(Table::Major, major);
             record_read(Table::NonPawn, non_pawn_w);
             record_read(Table::NonPawn, non_pawn_b);
+            if has_threats {
+                record_read(Table::Threats, threats);
+            }
 
             if has_cont1 {
                 record_read(Table::Cont, cont1);
@@ -409,9 +423,10 @@ impl History {
         let placement = (minor * self.params.minor_corr_weight + major * self.params.major_corr_weight)
             / (self.params.minor_corr_weight + self.params.major_corr_weight);
         let non_pawn = (non_pawn_w + non_pawn_b) * self.params.non_pawn_corr_weight / CORRECTION_SCALE;
+        let threats = threats * self.params.threats_corr_weight / CORRECTION_SCALE;
         let cont =
             ((cont1 + cont3) * self.params.cont_corr_weight + (cont2 + cont4) * self.params.cont_corr2_weight) / CORRECTION_SCALE;
-        pawn + placement + non_pawn + cont
+        pawn + placement + non_pawn + threats + cont
     }
 
     #[inline(always)]
@@ -422,6 +437,7 @@ impl History {
         minor_key: u16,
         major_key: u16,
         non_pawn_key: [u16; 2],
+        threatened: Bitboard,
         cont_curr: ContContext,
         cont_prev1: ContContext,
         cont_prev2: ContContext,
@@ -440,6 +456,11 @@ impl History {
         self.major_correction.update(stm, u64::from(major_key), bonus);
         self.non_pawn_correction[Color::White].update(stm, u64::from(non_pawn_key[Color::White]), bonus);
         self.non_pawn_correction[Color::Black].update(stm, u64::from(non_pawn_key[Color::Black]), bonus);
+
+        let has_threats = threatened.is_not_empty();
+        if has_threats {
+            self.threats_correction.update(stm, mix_threats(threatened), bonus);
+        }
 
         let has_curr = cont_curr.pt != PieceType::None;
         let has_cont1 = has_curr && cont_prev1.pt != PieceType::None;
@@ -472,6 +493,9 @@ impl History {
             record_update(Table::Major);
             record_update(Table::NonPawn);
             record_update(Table::NonPawn);
+            if has_threats {
+                record_update(Table::Threats);
+            }
             if has_cont1 {
                 record_update(Table::Cont);
             }
@@ -504,3 +528,12 @@ impl Default for History {
 
 #[inline(always)]
 fn butterfly_idx(from: Square, to: Square) -> usize { from.0 as usize * 64 + to.0 as usize }
+
+// Stafford Mix13 (SplitMix64 finalizer) folds all 64 board squares into the low 14 index bits.
+#[inline(always)]
+fn mix_threats(threatened: Bitboard) -> u64 {
+    let mut x = threatened.0;
+    x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    x ^ (x >> 31)
+}
