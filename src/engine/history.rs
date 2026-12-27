@@ -33,6 +33,8 @@ pub(crate) struct HistoryParams {
     pub(crate) cont_corr_weight:     i32,
     #[cfg(not(feature = "nocorr"))]
     pub(crate) cont_corr2_weight:    i32,
+    #[cfg(not(feature = "nocorr"))]
+    pub(crate) ncont_corr_weight:    i32,
 }
 
 #[derive(Clone)]
@@ -108,6 +110,8 @@ impl From<&SearchParams> for HistoryParams {
             cont_corr_weight: sp.cont_corr_weight,
             #[cfg(not(feature = "nocorr"))]
             cont_corr2_weight: sp.cont_corr2_weight,
+            #[cfg(not(feature = "nocorr"))]
+            ncont_corr_weight: sp.ncont_corr_weight,
         }
     }
 }
@@ -362,6 +366,7 @@ impl History {
         let has_cont2 = has_curr && cont_prev2.pt != PieceType::None;
         let has_cont3 = has_curr && cont_prev3.pt != PieceType::None;
         let has_cont4 = has_curr && cont_prev4.pt != PieceType::None;
+        let has_ncont1 = cont_prev1.pt != PieceType::None && cont_prev2.pt != PieceType::None;
         let cont1 = if has_cont1 {
             self.cont_correction.get(stm, cont_prev1.pt, cont_prev1.to, cont_curr.pt, cont_curr.to)
         } else {
@@ -379,6 +384,11 @@ impl History {
         };
         let cont4 = if has_cont4 {
             self.cont2_correction.get(stm, cont_prev4.pt, cont_prev4.to, cont_curr.pt, cont_curr.to)
+        } else {
+            0
+        };
+        let ncont1 = if has_ncont1 {
+            -self.cont_correction.get(!stm, cont_prev2.pt, cont_prev2.to, cont_prev1.pt, cont_prev1.to)
         } else {
             0
         };
@@ -409,8 +419,10 @@ impl History {
         let placement = (minor * self.params.minor_corr_weight + major * self.params.major_corr_weight)
             / (self.params.minor_corr_weight + self.params.major_corr_weight);
         let non_pawn = (non_pawn_w + non_pawn_b) * self.params.non_pawn_corr_weight / CORRECTION_SCALE;
-        let cont =
-            ((cont1 + cont3) * self.params.cont_corr_weight + (cont2 + cont4) * self.params.cont_corr2_weight) / CORRECTION_SCALE;
+        let cont = ((cont1 + cont3) * self.params.cont_corr_weight
+            + (cont2 + cont4) * self.params.cont_corr2_weight
+            + ncont1 * self.params.ncont_corr_weight)
+            / CORRECTION_SCALE;
         pawn + placement + non_pawn + cont
     }
 
