@@ -782,8 +782,8 @@ impl Worker<'_> {
     fn corrected_eval(&self, raw_eval: i32, ply: usize) -> i32 {
         let (cont_curr, cont_prev1, cont_prev2, cont_prev3, cont_prev4) = cont_corr_contexts(&self.stack[..], ply);
         let correction = self.history.correction(
-            self.pos.stm, self.pos.pawn_key, self.pos.minor_key, self.pos.major_key, cont_curr, cont_prev1, cont_prev2, cont_prev3,
-            cont_prev4,
+            self.pos.stm, self.pos.pawn_key, self.pos.minor_key, self.pos.major_key, self.pos.non_pawn_key, cont_curr, cont_prev1,
+            cont_prev2, cont_prev3, cont_prev4,
         ) / CORRECTION_SCALE;
 
         (raw_eval + correction).clamp(-(MATE_BOUND - 1), MATE_BOUND - 1)
@@ -1422,8 +1422,8 @@ impl Worker<'_> {
             let diff = res.best_eval - static_eval;
             let (cont_curr, cont_prev1, cont_prev2, cont_prev3, cont_prev4) = cont_corr_contexts(&self.stack[..], ply);
             self.history.update_correction(
-                self.pos.stm, self.pos.pawn_key, self.pos.minor_key, self.pos.major_key, cont_curr, cont_prev1, cont_prev2,
-                cont_prev3, cont_prev4, diff, depth,
+                self.pos.stm, self.pos.pawn_key, self.pos.minor_key, self.pos.major_key, self.pos.non_pawn_key, cont_curr,
+                cont_prev1, cont_prev2, cont_prev3, cont_prev4, diff, depth,
             );
         }
 

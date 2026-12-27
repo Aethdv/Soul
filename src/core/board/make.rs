@@ -2,7 +2,9 @@
 
 use crate::{
     core::{
-        board::{BLACK_OO, BLACK_OOO, Position, ROOK_B_KS, ROOK_B_QS, ROOK_W_KS, ROOK_W_QS, StateInfo, WHITE_OO, WHITE_OOO},
+        board::{
+            BLACK_OO, BLACK_OOO, Position, ROOK_B_KS, ROOK_B_QS, ROOK_W_KS, ROOK_W_QS, StateInfo, WHITE_OO, WHITE_OOO, corr_key,
+        },
         defs::{Color, Piece, PieceType, Square},
         moves::Move,
         psqt, zobrist,
@@ -28,6 +30,7 @@ pub(super) fn make_move(pos: &mut Position, mv: Move, acc: &mut I16x8) -> StateI
         pawn_key: pos.pawn_key,
         minor_key: pos.minor_key,
         major_key: pos.major_key,
+        non_pawn_key: pos.non_pawn_key,
         captured,
         halfmove_clock: pos.halfmove_clock,
         en_passant: pos.en_passant,
@@ -82,11 +85,12 @@ pub(super) fn make_move(pos: &mut Position, mv: Move, acc: &mut I16x8) -> StateI
 
             pos.hash ^= from_key ^ to_key;
             pos.pawn_key ^= from_key;
+            pos.non_pawn_key[stm] ^= corr_key(to_key);
 
             if (mv.inner() & 0x8000) != 0 {
-                pos.major_key ^= to_key;
+                pos.major_key ^= corr_key(to_key);
             } else {
-                pos.minor_key ^= to_key;
+                pos.minor_key ^= corr_key(to_key);
             }
         }
     }
@@ -122,6 +126,7 @@ pub(super) fn unmake_move(pos: &mut Position, mv: Move, info: &StateInfo) {
     pos.pawn_key = info.pawn_key;
     pos.minor_key = info.minor_key;
     pos.major_key = info.major_key;
+    pos.non_pawn_key = info.non_pawn_key;
 
     if mv.is_castling() {
         revert_castling(pos, from, to);
@@ -185,11 +190,18 @@ pub(super) fn update_piece<const ADD: bool>(pos: &mut Position, sq: Square, pt: 
 
 #[inline(always)]
 fn xor_corr_key(pos: &mut Position, piece: Piece, delta_key: u64) {
+    let color = piece.color();
     match piece.corr_group() {
         0 => pos.pawn_key ^= delta_key,
-        1 => pos.minor_key ^= delta_key,
-        2 => pos.major_key ^= delta_key,
-        _ => {},
+        1 => {
+            pos.minor_key ^= corr_key(delta_key);
+            pos.non_pawn_key[color] ^= corr_key(delta_key);
+        },
+        2 => {
+            pos.major_key ^= corr_key(delta_key);
+            pos.non_pawn_key[color] ^= corr_key(delta_key);
+        },
+        _ => pos.non_pawn_key[color] ^= corr_key(delta_key),
     }
 }
 
@@ -228,7 +240,8 @@ fn apply_castling(pos: &mut Position, king_from: Square, rook_from: Square, stm:
     let rook_delta = zobrist::key_piece(rook, rook_from) ^ zobrist::key_piece(rook, rook_to);
 
     pos.hash ^= king_delta ^ rook_delta;
-    pos.major_key ^= rook_delta;
+    pos.major_key ^= corr_key(rook_delta);
+    pos.non_pawn_key[stm] ^= corr_key(king_delta ^ rook_delta);
 
     pos.remove_piece(king_from, PieceType::King, stm);
     pos.remove_piece(rook_from, PieceType::Rook, stm);

@@ -160,6 +160,9 @@ impl Piece {
         unsafe { std::mem::transmute(((pt as u8) << 1) | (color as u8)) }
     }
 
+    #[inline(always)]
+    pub(crate) const fn color(self) -> Color { if (self as u8) & 1 == 0 { Color::White } else { Color::Black } }
+
     /// Pawn → 0, minor → 1, major → 2, king → 3.
     #[inline(always)]
     pub(crate) const fn corr_group(self) -> usize { ((self as usize) + 2) >> 2 }

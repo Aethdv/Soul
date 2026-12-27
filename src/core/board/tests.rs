@@ -41,6 +41,7 @@ fn fen_roundtrip() {
         assert_eq!(decoded.pawn_key, pos.pawn_key, "{fen}");
         assert_eq!(decoded.minor_key, pos.minor_key, "{fen}");
         assert_eq!(decoded.major_key, pos.major_key, "{fen}");
+        assert_eq!(decoded.non_pawn_key, pos.non_pawn_key, "{fen}");
     }
 }
 
@@ -123,6 +124,12 @@ fn zobrist_long_sequence() {
         assert_eq!(pos.pawn_key, pos.calc_pawn_hash(), "Pawn key diverged after move {uci}. Position: {}", pos.to_fen());
         assert_eq!(pos.minor_key, pos.calc_minor_hash(), "Minor key diverged after move {uci}. Position: {}", pos.to_fen());
         assert_eq!(pos.major_key, pos.calc_major_hash(), "Major key diverged after move {uci}. Position: {}", pos.to_fen());
+        assert_eq!(
+            pos.non_pawn_key,
+            [pos.calc_non_pawn_hash(Color::White), pos.calc_non_pawn_hash(Color::Black)],
+            "Non-pawn key diverged after move {uci}. Position: {}",
+            pos.to_fen()
+        );
         let fresh_acc = pos.psqt_accumulator();
         assert_eq!(acc.to_array(), fresh_acc.to_array(), "Accumulator diverged after move {uci}");
     }
@@ -139,14 +146,23 @@ fn correction_keys_promotion_and_en_passant() {
     for (fen, uci) in cases {
         let mut pos = Position::from_fen(fen);
         let mut acc = pos.psqt_accumulator();
-        let before = (pos.pawn_key, pos.minor_key, pos.major_key);
+        let before = (pos.pawn_key, pos.minor_key, pos.major_key, pos.non_pawn_key);
         let mv = find_uci_move(&pos, uci);
         let undo = pos.make_move(mv, &mut acc);
         assert_eq!(pos.pawn_key, pos.calc_pawn_hash(), "Pawn key diverged after {uci} from {fen}");
         assert_eq!(pos.minor_key, pos.calc_minor_hash(), "Minor key diverged after {uci} from {fen}");
         assert_eq!(pos.major_key, pos.calc_major_hash(), "Major key diverged after {uci} from {fen}");
+        assert_eq!(
+            pos.non_pawn_key,
+            [pos.calc_non_pawn_hash(Color::White), pos.calc_non_pawn_hash(Color::Black)],
+            "Non-pawn key diverged after {uci} from {fen}"
+        );
         pos.unmake_move(mv, &undo);
-        assert_eq!((pos.pawn_key, pos.minor_key, pos.major_key), before, "Keys not restored after unmaking {uci} from {fen}");
+        assert_eq!(
+            (pos.pawn_key, pos.minor_key, pos.major_key, pos.non_pawn_key),
+            before,
+            "Keys not restored after unmaking {uci} from {fen}"
+        );
     }
 }
 

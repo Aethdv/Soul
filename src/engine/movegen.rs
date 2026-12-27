@@ -553,6 +553,12 @@ mod tests {
         assert_eq!(pos.pawn_key, pos.calc_pawn_hash(), "pawn key desynced {}", context(before, mv));
         assert_eq!(pos.minor_key, pos.calc_minor_hash(), "minor key desynced {}", context(before, mv));
         assert_eq!(pos.major_key, pos.calc_major_hash(), "major key desynced {}", context(before, mv));
+        assert_eq!(
+            pos.non_pawn_key,
+            [pos.calc_non_pawn_hash(Color::White), pos.calc_non_pawn_hash(Color::Black)],
+            "non-pawn key desynced {}",
+            context(before, mv)
+        );
     }
 
     /// Field-wise board equality across everything make/unmake can touch.
@@ -564,6 +570,7 @@ mod tests {
             && a.pawn_key == b.pawn_key
             && a.minor_key == b.minor_key
             && a.major_key == b.major_key
+            && a.non_pawn_key == b.non_pawn_key
             && a.pieces == b.pieces
             && a.castling_rights == b.castling_rights
             && a.stm == b.stm
