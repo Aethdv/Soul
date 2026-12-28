@@ -1739,7 +1739,7 @@ impl Worker<'_> {
             if lazy_floor >= beta {
                 #[cfg(feature = "mvpstats")]
                 crate::engine::mvpstats::record_qs_standpat();
-                return Ok(lerp(lazy, beta, sp.qs_lazy_blend));
+                return Ok(if is_mate(beta) { lazy } else { lerp(lazy, beta, sp.qs_lazy_blend) });
             }
             self.evaluate()
         };
@@ -1752,7 +1752,7 @@ impl Worker<'_> {
             if stand_pat >= beta {
                 #[cfg(feature = "mvpstats")]
                 crate::engine::mvpstats::record_qs_standpat();
-                return Ok(lerp(stand_pat, beta, sp.qs_standpat_blend));
+                return Ok(if is_mate(beta) { stand_pat } else { lerp(stand_pat, beta, sp.qs_standpat_blend) });
             }
 
             alpha = alpha.max(stand_pat);
