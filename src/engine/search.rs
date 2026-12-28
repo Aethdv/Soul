@@ -952,7 +952,7 @@ impl Worker<'_> {
             && !N::PV
             && excluded.is_null()
             && depth <= sp.razoring_depth
-            && static_eval + sp.razoring_margin * depth < alpha
+            && tt_clamped_eval + sp.razoring_margin * depth < alpha
             && alpha.abs() < 2000
         {
             let score = self.qsearch::<N>(searcher, alpha, beta, ply, None, 0)?;
