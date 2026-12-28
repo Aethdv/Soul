@@ -504,7 +504,9 @@ impl<'cfg> Searcher<'cfg> {
                 if score <= alpha {
                     self.print_bound(depth, score, tui::ScoreBound::Upper);
                     asp_reduction = 0;
-                    beta = lerp(beta, alpha, sp.asp_narrow);
+                    if !is_mate(alpha) && !is_mate(beta) {
+                        beta = lerp(beta, alpha, sp.asp_narrow);
+                    }
                     alpha = (score - delta).max(-INF);
                 } else if score >= beta {
                     // Earlier moves scored below beta, so the first match is the cutoff move.
