@@ -36,7 +36,7 @@ const BLACK_GROUPS: u8 = 0xF0;
 pub(crate) struct PieceId(u8);
 
 #[derive(Clone, Debug)]
-pub(crate) struct XorBoard {
+pub(crate) struct RowBoard {
     /// id → attacked squares. Vacant rows are zero.
     rows:         [u64; SLOTS],
     /// square → id + 1. Zero is empty.
@@ -88,7 +88,7 @@ fn slots(mask: u64) -> impl Iterator<Item = PieceId> {
 #[inline(always)]
 fn is_slider(piece: PieceType) -> bool { matches!(piece, PieceType::Bishop | PieceType::Rook | PieceType::Queen) }
 
-impl XorBoard {
+impl RowBoard {
     pub(crate) fn from_position(pos: &Position) -> Self {
         let mut board = Self {
             rows:         [0; SLOTS],
@@ -370,7 +370,7 @@ impl Default for Snapshot {
     fn default() -> Self { Self { rows: [0; SLOTS], at: [0; 64], squares: [NOWHERE; SLOTS] } }
 }
 
-impl XorBoard {
+impl RowBoard {
     #[inline(always)]
     pub(crate) fn attacked_squares(&self, color: Color) -> Bitboard {
         // SAFETY: four loads cover exactly one 16-row color half.
@@ -393,7 +393,7 @@ impl XorBoard {
         let mut total = self.row_attack_count(color, area);
 
         let king = self.id_at(ksq);
-        debug_assert!(king.is_some(), "king square absent from xorboard");
+        debug_assert!(king.is_some(), "king square absent from rowboard");
         if let Some(king) = king {
             total -= (self.row(king) & area).popcount() as i32;
         }
@@ -478,7 +478,7 @@ mod tests {
 
     const fn color_mask(color: Color) -> u64 { 0xFFFF << (color as usize * 16) }
 
-    impl XorBoard {
+    impl RowBoard {
         fn mobility_rows(&self, color: Color, pinned: Bitboard, ksq: Square) -> impl Iterator<Item = Bitboard> + '_ {
             slots(color_mask(color)).filter_map(move |id| {
                 let raw = self.squares[id.index()];
@@ -500,7 +500,7 @@ mod tests {
         for fen in FENS {
             let mut pos = Position::from_fen(fen);
             let mut acc = pos.psqt_accumulator();
-            let mut board = XorBoard::from_position(&pos);
+            let mut board = RowBoard::from_position(&pos);
             let mut snapshot = Snapshot::default();
 
             for ply in 0..512 {

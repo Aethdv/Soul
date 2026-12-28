@@ -1,4 +1,4 @@
-"""Compare perf instructions and cycles with and without `XorBoard` (`--features nostore`).
+"""Compare perf instructions and cycles with and without `RowBoard` (`--features nostore`).
 
     make storecost          # 5 interleaved bench runs each
     make storecost RUNS=9

@@ -4,7 +4,7 @@
 </h1>
 
 Soul is a contemporary alpha-beta chess engine written in Rust with a hand-crafted evaluation (HCE),
-and the first engine built on [XorBoard](<https://aethdv.com/posts/xorboard/>).
+and the first engine built on [RowBoard](<https://aethdv.com/posts/rowboard/>).
 It supports both the UCI and XBoard/CECP protocols, including full Chess960 (Fischer Random).
 
 Instead of relying on NNUE, Soul pushes classical evaluation as far as it can go using SIMD accumulators

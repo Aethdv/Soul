@@ -5,8 +5,8 @@ use crate::{
         board::{
             Position,
             bitboard::{atk_bishop, atk_king, atk_knight, atk_pawn, atk_queen, atk_rook, line_bb},
+            rowboard::RowBoard,
             spatial::SliderMaps,
-            xorboard::XorBoard,
         },
         defs::{Bitboard, Color, PieceType, Square},
     },
@@ -151,7 +151,7 @@ pub(crate) fn compute_all(
     maps: &SliderMaps,
     pinned_w: Bitboard,
     pinned_b: Bitboard,
-    rows: Option<&XorBoard>,
+    rows: Option<&RowBoard>,
 ) -> SpatialMetrics {
     let attacks = EvalAttacks::build(pos, maps, pinned_w, pinned_b);
     let mob_us = piece_mobility(pos, rows, Color::White, pinned_w, attacks.ksq_us, !attacks.pawn_atk_them);
@@ -417,7 +417,7 @@ impl EvalAttacks {
     }
 }
 
-fn piece_mobility(pos: &Position, rows: Option<&XorBoard>, color: Color, pinned: Bitboard, ksq: Square, area: Bitboard) -> i32 {
+fn piece_mobility(pos: &Position, rows: Option<&RowBoard>, color: Color, pinned: Bitboard, ksq: Square, area: Bitboard) -> i32 {
     if let Some(rows) = rows {
         return rows.mobility(color, pinned, ksq, area);
     }
@@ -486,7 +486,7 @@ fn side_metrics(them: Bitboard, atk_us: Bitboard, mobility: i32, enemy_pawn_atk:
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::board::{STARTPOS, xorboard::XorBoard};
+    use crate::core::board::{STARTPOS, rowboard::RowBoard};
 
     #[test]
     fn per_piece_mobility_matches_the_probes() {
@@ -500,7 +500,7 @@ mod tests {
 
         for fen in FENS {
             let pos = Position::from_fen(fen);
-            let rows = XorBoard::from_position(&pos);
+            let rows = RowBoard::from_position(&pos);
 
             for color in [Color::White, Color::Black] {
                 let pinned = pos.pinned_pieces(color);

@@ -18,8 +18,8 @@ pub(crate) mod attacks;
 pub(crate) mod bitboard;
 mod fen;
 mod make;
+pub(crate) mod rowboard;
 pub(crate) mod spatial;
-pub(crate) mod xorboard;
 
 #[cfg(test)] mod tests;
 

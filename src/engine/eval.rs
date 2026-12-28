@@ -2,7 +2,7 @@
 
 use crate::{
     core::{
-        board::{Position, bitboard, spatial::SliderMaps, xorboard::XorBoard},
+        board::{Position, bitboard, rowboard::RowBoard, spatial::SliderMaps},
         defs::{Bitboard, Color, Direction, LANE_PHASE, PieceType, TOTAL_PHASE},
     },
     engine::{
@@ -371,7 +371,7 @@ impl SharedFeatures {
     #[inline]
     pub(crate) fn compute(board: &Position) -> Self { Self::with_pawn(board, &PawnFeatures::compute(board), None) }
 
-    pub(super) fn with_pawn(board: &Position, pawn: &PawnFeatures, rows: Option<&XorBoard>) -> Self {
+    pub(super) fn with_pawn(board: &Position, pawn: &PawnFeatures, rows: Option<&RowBoard>) -> Self {
         let pinned_w = board.pinned_pieces(Color::White);
         let pinned_b = board.pinned_pieces(Color::Black);
         let maps = SliderMaps::compute(board, pinned_w, pinned_b);

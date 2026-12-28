@@ -249,7 +249,7 @@ etprofile: #@ CPU profile of evaltune (ET_DATA, ET_EPOCHS)
 flops: #@ f64 ops the gradient costs per position, differenced under perf (FLOP_EVENT)
 	@FLOP_EVENT="$(FLOP_EVENT)" scripts/flops.sh
 
-storecost: #@ Price XorBoard against a build without it (RUNS)
+storecost: #@ Price RowBoard against a build without it (RUNS)
 	@python3 scripts/storecost.py $(RUNS)
 
 corrstats: #@ Native build with correction-history stats

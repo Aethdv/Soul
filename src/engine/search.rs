@@ -14,12 +14,12 @@ use std::{
 };
 
 #[cfg(not(feature = "nostore"))]
-use crate::core::board::xorboard::Snapshot as XbSnapshot;
+use crate::core::board::rowboard::Snapshot as RbSnapshot;
 #[cfg(not(feature = "nocorr"))]
 use crate::engine::history::CORRECTION_SCALE;
 use crate::{
     core::{
-        board::{Position, StateInfo, attacks::Pins, xorboard::XorBoard},
+        board::{Position, StateInfo, attacks::Pins, rowboard::RowBoard},
         defs::{
             Bitboard, Color, INF, LANE_PHASE, MATE_BOUND, MAX_DEPTH, MAX_PLY, PieceType, Protocol, Square, draw_score, is_loss,
             is_mate, is_win, mate_in, mated_in,
@@ -72,9 +72,9 @@ struct Worker<'h> {
     accumulator:  I16x8,
     stack:        Box<[Stack; MAX_PLY + 2]>,
     #[cfg(not(feature = "nostore"))]
-    xorboard:     XorBoard,
+    rowboard:     RowBoard,
     #[cfg(not(feature = "nostore"))]
-    xb_snapshots: Box<[XbSnapshot; MAX_PLY + 2]>,
+    rb_snapshots: Box<[RbSnapshot; MAX_PLY + 2]>,
     history:      &'h mut History,
     /// Keyed by `pawn_key`.
     pawn_cache:   PawnCache,
@@ -417,9 +417,9 @@ impl<'cfg> Searcher<'cfg> {
             accumulator: root_acc,
             stack: boxed_array(Stack::default()),
             #[cfg(not(feature = "nostore"))]
-            xorboard: XorBoard::from_position(&self.root_pos),
+            rowboard: RowBoard::from_position(&self.root_pos),
             #[cfg(not(feature = "nostore"))]
-            xb_snapshots: boxed_array(XbSnapshot::default()),
+            rb_snapshots: boxed_array(RbSnapshot::default()),
             history,
             pawn_cache: PawnCache::new(),
             eval_params: EvalParams::<i32>::from_const(),
@@ -489,7 +489,7 @@ impl<'cfg> Searcher<'cfg> {
                 worker.accumulator = root_acc;
                 #[cfg(not(feature = "nostore"))]
                 {
-                    worker.xorboard = XorBoard::from_position(&worker.pos);
+                    worker.rowboard = RowBoard::from_position(&worker.pos);
                 }
 
                 let retry_depth = (depth - asp_reduction).max(1);
@@ -769,7 +769,7 @@ impl Worker<'_> {
     fn evaluate(&mut self) -> i32 {
         let phase = extract_phase(&self.accumulator);
         let pawn = self.pawn_cache.probe(&self.pos);
-        let features = SharedFeatures::with_pawn(&self.pos, &pawn, self.xb_store());
+        let features = SharedFeatures::with_pawn(&self.pos, &pawn, self.rb_store());
         evaluate_generic::<i32>(&self.pos, &self.accumulator, phase, &self.eval_params, &features)
     }
 
@@ -791,7 +791,7 @@ impl Worker<'_> {
 
     /// At MAX_PLY, checked positions score as draws because there is no room to search an evasion.
     fn max_ply_score(&mut self, nodes: u64, ply: usize) -> i32 {
-        if self.xb_checkers().is_not_empty() {
+        if self.rb_checkers().is_not_empty() {
             return draw_score(nodes);
         }
         let raw_eval = self.evaluate();
@@ -883,7 +883,7 @@ impl Worker<'_> {
             return Ok(tt_probe.score);
         }
 
-        let checkers = self.xb_checkers();
+        let checkers = self.rb_checkers();
         let in_check = checkers.is_not_empty();
 
         // .-- Check Extension (~11 Elo)
@@ -1038,9 +1038,9 @@ impl Worker<'_> {
 
             let mut picker = MovePicker::new_qsearch(tt_probe.mv.filter(|mv| mv.is_capture()), searcher.cfg, pins, false);
 
-            self.xb_snapshot(ply);
+            self.rb_snapshot(ply);
 
-            while let Some(mv) = picker.next(&self.pos, self.xb_rows(), self.history) {
+            while let Some(mv) = picker.next(&self.pos, self.rb_rows(), self.history) {
                 if !is_legal(&self.pos, mv, ksq, pinned, checkers, opp) {
                     continue;
                 }
@@ -1092,7 +1092,7 @@ impl Worker<'_> {
         let mut res = MoveResult { move_count: 0, best_eval: -INF, alpha, best_move: Move::null() };
 
         if N::ROOT {
-            self.xb_snapshot(ply);
+            self.rb_snapshot(ply);
 
             for i in 0..searcher.root_moves.len() {
                 let mv = searcher.root_moves[i].mv;
@@ -1133,7 +1133,7 @@ impl Worker<'_> {
         } else {
             let stm = self.pos.stm;
             let opp = stm.opposite();
-            let threats = self.xb_attacked_squares(opp);
+            let threats = self.rb_attacked_squares(opp);
             let ksq = pins.king(stm);
             let pinned = pins.pinned(stm);
 
@@ -1145,11 +1145,11 @@ impl Worker<'_> {
             let mut picker =
                 MovePicker::new(tt_probe.mv, searcher.cfg, pins, self.stack[ply].killers, threats, cont1, cont2, cont4);
 
-            self.xb_snapshot(ply);
+            self.rb_snapshot(ply);
 
             let lmp_scale = (sp.lmp_scale + if improving { sp.lmp_imp } else { -sp.lmp_imp }).max(0);
 
-            while let Some(mv) = picker.next(&self.pos, self.xb_rows(), self.history) {
+            while let Some(mv) = picker.next(&self.pos, self.rb_rows(), self.history) {
                 if !is_legal(&self.pos, mv, ksq, pinned, checkers, opp) {
                     continue;
                 }
@@ -1440,48 +1440,48 @@ impl Worker<'_> {
 
     /// One snapshot serves every sibling move at this ply.
     #[inline(always)]
-    fn xb_snapshot(&mut self, ply: usize) {
+    fn rb_snapshot(&mut self, ply: usize) {
         #[cfg(not(feature = "nostore"))]
-        self.xorboard.snapshot(&mut self.xb_snapshots[ply]);
+        self.rowboard.snapshot(&mut self.rb_snapshots[ply]);
         #[cfg(feature = "nostore")]
         let _ = ply;
     }
 
     #[cfg(not(feature = "nostore"))]
     #[inline(always)]
-    fn xb_store(&self) -> Option<&XorBoard> { Some(&self.xorboard) }
+    fn rb_store(&self) -> Option<&RowBoard> { Some(&self.rowboard) }
 
     #[cfg(feature = "nostore")]
     #[inline(always)]
-    fn xb_store(&self) -> Option<&XorBoard> { None }
+    fn rb_store(&self) -> Option<&RowBoard> { None }
 
-    /// Updates the XorBoard to match the post-move position.
+    /// Updates the RowBoard to match the post-move position.
     #[inline(always)]
-    fn xb_update(&mut self, mv: Move) {
+    fn rb_update(&mut self, mv: Move) {
         #[cfg(not(feature = "nostore"))]
         {
-            self.xorboard.update(&self.pos, mv);
-            debug_assert!(self.xorboard.tracks(&self.pos), "xorboard drift after {mv:?}");
+            self.rowboard.update(&self.pos, mv);
+            debug_assert!(self.rowboard.tracks(&self.pos), "rowboard drift after {mv:?}");
         }
         #[cfg(feature = "nostore")]
         let _ = mv;
     }
 
     #[inline(always)]
-    fn xb_restore(&mut self, mv: Move, ply: usize) {
+    fn rb_restore(&mut self, mv: Move, ply: usize) {
         #[cfg(not(feature = "nostore"))]
         {
-            self.xorboard.restore(mv, &self.xb_snapshots[ply]);
+            self.rowboard.restore(mv, &self.rb_snapshots[ply]);
         }
         #[cfg(feature = "nostore")]
         let _ = (mv, ply);
     }
 
     #[inline(always)]
-    fn xb_checkers(&self) -> Bitboard {
+    fn rb_checkers(&self) -> Bitboard {
         #[cfg(not(feature = "nostore"))]
         {
-            self.xorboard.checkers(&self.pos)
+            self.rowboard.checkers(&self.pos)
         }
         #[cfg(feature = "nostore")]
         {
@@ -1491,17 +1491,17 @@ impl Worker<'_> {
 
     #[cfg(not(feature = "nostore"))]
     #[inline(always)]
-    fn xb_rows(&self) -> &XorBoard { &self.xorboard }
+    fn rb_rows(&self) -> &RowBoard { &self.rowboard }
 
     #[cfg(feature = "nostore")]
     #[inline(always)]
-    fn xb_rows(&self) -> core::marker::PhantomData<&()> { core::marker::PhantomData }
+    fn rb_rows(&self) -> core::marker::PhantomData<&()> { core::marker::PhantomData }
 
     #[inline(always)]
-    fn xb_attacked_squares(&self, color: Color) -> Bitboard {
+    fn rb_attacked_squares(&self, color: Color) -> Bitboard {
         #[cfg(not(feature = "nostore"))]
         {
-            self.xorboard.attacked_squares(color)
+            self.rowboard.attacked_squares(color)
         }
         #[cfg(feature = "nostore")]
         {
@@ -1531,7 +1531,7 @@ impl Worker<'_> {
 
         // .-- Gives-Check LMR Adjustment (~4 Elo)
         // | A checking move forces a reply, so reduce it less.
-        if self.xb_checkers().is_not_empty() {
+        if self.rb_checkers().is_not_empty() {
             reduction = (reduction - sp.lmr_check_bonus).max(0);
         }
 
@@ -1721,7 +1721,7 @@ impl Worker<'_> {
             return Ok(qs_tt.score);
         }
 
-        let checkers = self.xb_checkers();
+        let checkers = self.rb_checkers();
         let in_check = checkers.is_not_empty();
         let stm = self.pos.stm;
         let opp = stm.opposite();
@@ -1782,9 +1782,9 @@ impl Worker<'_> {
 
         let recapture_only = !in_check && qs_ply >= sp.qs_recapture_ply;
 
-        self.xb_snapshot(ply);
+        self.rb_snapshot(ply);
 
-        while let Some(mv) = picker.next(&self.pos, self.xb_rows(), self.history) {
+        while let Some(mv) = picker.next(&self.pos, self.rb_rows(), self.history) {
             if !is_legal(&self.pos, mv, ksq, pinned, checkers, opp) {
                 continue;
             }
@@ -1855,7 +1855,7 @@ impl Worker<'_> {
         self.stack[ply].moved_to = mv.to();
         let acc = self.accumulator;
         let state = self.pos.make_move(mv, &mut self.accumulator);
-        self.xb_update(mv);
+        self.rb_update(mv);
         trail.push(self.pos.hash);
         MoveUndo { state, acc }
     }
@@ -1864,13 +1864,13 @@ impl Worker<'_> {
     fn pop_move(&mut self, trail: &mut Vec<u64>, mv: Move, ply: usize, undo: MoveUndo) {
         trail.pop();
         self.pos.unmake_move(mv, &undo.state);
-        self.xb_restore(mv, ply);
+        self.rb_restore(mv, ply);
         self.accumulator = undo.acc;
     }
 
     #[inline]
     fn is_draw(&self, ply: usize, trail: &[u64]) -> bool {
-        (self.pos.is_fifty_move_draw() && (self.xb_checkers().is_empty() || !gen_legal_moves(&self.pos).is_empty()))
+        (self.pos.is_fifty_move_draw() && (self.rb_checkers().is_empty() || !gen_legal_moves(&self.pos).is_empty()))
             || self.pos.is_draw_by_material()
             || (ply > 0 && self.is_repetition(self.pos.hash, trail))
     }
@@ -2067,9 +2067,9 @@ mod tests {
             accumulator: searcher.root_pos.psqt_accumulator(),
             stack: boxed_array(Stack::default()),
             #[cfg(not(feature = "nostore"))]
-            xorboard: XorBoard::from_position(&searcher.root_pos),
+            rowboard: RowBoard::from_position(&searcher.root_pos),
             #[cfg(not(feature = "nostore"))]
-            xb_snapshots: boxed_array(XbSnapshot::default()),
+            rb_snapshots: boxed_array(RbSnapshot::default()),
             history: &mut board_history,
             pawn_cache: PawnCache::new(),
             eval_params: EvalParams::<i32>::from_const(),

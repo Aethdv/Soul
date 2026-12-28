@@ -5,7 +5,7 @@
 use std::mem::MaybeUninit;
 
 #[cfg(not(feature = "nostore"))]
-use crate::core::board::xorboard::XorBoard;
+use crate::core::board::rowboard::RowBoard;
 use crate::{
     core::{
         board::{
@@ -27,7 +27,7 @@ use crate::{
 type MoveScore = i16;
 
 #[cfg(not(feature = "nostore"))]
-type Rows<'a> = &'a XorBoard;
+type Rows<'a> = &'a RowBoard;
 #[cfg(feature = "nostore")]
 type Rows<'a> = core::marker::PhantomData<&'a ()>;
 
@@ -570,7 +570,7 @@ impl MovePicker {
     /// a single load, cheaper than the mailbox-then-row pair, so leapers never come here.
     #[cfg(not(feature = "nostore"))]
     #[inline(always)]
-    fn slider_attacks<const PT: PieceType>(rows: &XorBoard, from: Square, occ: Bitboard) -> Bitboard {
+    fn slider_attacks<const PT: PieceType>(rows: &RowBoard, from: Square, occ: Bitboard) -> Bitboard {
         match rows.id_at(from) {
             Some(id) => rows.row(id),
             None => Self::probe::<PT>(from, occ),
@@ -610,15 +610,15 @@ mod tests {
 
     use super::*;
     use crate::{
-        core::board::{STARTPOS, xorboard::XorBoard},
+        core::board::{STARTPOS, rowboard::RowBoard},
         engine::{movegen::gen_pseudo_moves, search::Limits, search_params::SearchParams},
     };
 
     #[cfg(not(feature = "nostore"))]
-    fn rows(store: &XorBoard) -> Rows<'_> { store }
+    fn rows(store: &RowBoard) -> Rows<'_> { store }
 
     #[cfg(feature = "nostore")]
-    fn rows(_store: &XorBoard) -> Rows<'static> { core::marker::PhantomData }
+    fn rows(_store: &RowBoard) -> Rows<'static> { core::marker::PhantomData }
 
     #[test]
     fn every_stage_together_yields_what_movegen_does() {
@@ -643,7 +643,7 @@ mod tests {
 
         for fen in FENS {
             let board = Position::from_fen(fen);
-            let store = XorBoard::from_position(&board);
+            let store = RowBoard::from_position(&board);
             let mut picker = MovePicker::new(
                 None,
                 &cfg,
