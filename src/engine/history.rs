@@ -54,7 +54,7 @@ pub(crate) struct History {
     non_pawn_correction: [CorrectionHistory; 2],
     /// Move-pair correction shared by `(ply - 2, ply - 1)` and `(ply - 4, ply - 1)`.
     cont_correction: ContCorrectionHistory,
-    /// Move-pair correction shared by `(ply - 3, ply - 1)` and `(ply - 5, ply - 1)`.
+    /// Move-pair correction shared by `(ply - 3, ply - 1)`, `(ply - 5, ply - 1)`, and `(ply - 7, ply - 1)`.
     cont2_correction: ContCorrectionHistory,
     /// `[side][attacker][to][victim]` (~8 Elo).
     capt: CaptureHistory,
@@ -351,6 +351,7 @@ impl History {
         cont_prev2: ContContext,
         cont_prev3: ContContext,
         cont_prev4: ContContext,
+        cont_prev6: ContContext,
     ) -> i32 {
         let pawn = self.pawn_correction.get(stm, pawn_key);
         let minor = self.minor_correction.get(stm, u64::from(minor_key));
@@ -362,6 +363,7 @@ impl History {
         let has_cont2 = has_curr && cont_prev2.pt != PieceType::None;
         let has_cont3 = has_curr && cont_prev3.pt != PieceType::None;
         let has_cont4 = has_curr && cont_prev4.pt != PieceType::None;
+        let has_cont6 = has_curr && cont_prev6.pt != PieceType::None;
         let cont1 = if has_cont1 {
             self.cont_correction.get(stm, cont_prev1.pt, cont_prev1.to, cont_curr.pt, cont_curr.to)
         } else {
@@ -379,6 +381,11 @@ impl History {
         };
         let cont4 = if has_cont4 {
             self.cont2_correction.get(stm, cont_prev4.pt, cont_prev4.to, cont_curr.pt, cont_curr.to)
+        } else {
+            0
+        };
+        let cont6 = if has_cont6 {
+            self.cont2_correction.get(stm, cont_prev6.pt, cont_prev6.to, cont_curr.pt, cont_curr.to)
         } else {
             0
         };
@@ -404,13 +411,16 @@ impl History {
             if has_cont4 {
                 record_read(Table::Cont2, cont4);
             }
+            if has_cont6 {
+                record_read(Table::Cont2, cont6);
+            }
         }
 
         let placement = (minor * self.params.minor_corr_weight + major * self.params.major_corr_weight)
             / (self.params.minor_corr_weight + self.params.major_corr_weight);
         let non_pawn = (non_pawn_w + non_pawn_b) * self.params.non_pawn_corr_weight / CORRECTION_SCALE;
-        let cont =
-            ((cont1 + cont3) * self.params.cont_corr_weight + (cont2 + cont4) * self.params.cont_corr2_weight) / CORRECTION_SCALE;
+        let cont = ((cont1 + cont3) * self.params.cont_corr_weight + (cont2 + cont4 + cont6) * self.params.cont_corr2_weight)
+            / CORRECTION_SCALE;
         pawn + placement + non_pawn + cont
     }
 
@@ -427,6 +437,7 @@ impl History {
         cont_prev2: ContContext,
         cont_prev3: ContContext,
         cont_prev4: ContContext,
+        cont_prev6: ContContext,
         diff: i32,
         depth: i32,
     ) {
@@ -446,6 +457,7 @@ impl History {
         let has_cont2 = has_curr && cont_prev2.pt != PieceType::None;
         let has_cont3 = has_curr && cont_prev3.pt != PieceType::None;
         let has_cont4 = has_curr && cont_prev4.pt != PieceType::None;
+        let has_cont6 = has_curr && cont_prev6.pt != PieceType::None;
 
         if has_cont1 {
             self.cont_correction
@@ -462,6 +474,10 @@ impl History {
         if has_cont4 {
             self.cont2_correction
                 .update(stm, cont_prev4.pt, cont_prev4.to, cont_curr.pt, cont_curr.to, bonus);
+        }
+        if has_cont6 {
+            self.cont2_correction
+                .update(stm, cont_prev6.pt, cont_prev6.to, cont_curr.pt, cont_curr.to, bonus);
         }
 
         #[cfg(feature = "corrstats")]
@@ -482,6 +498,9 @@ impl History {
                 record_update(Table::Cont);
             }
             if has_cont4 {
+                record_update(Table::Cont2);
+            }
+            if has_cont6 {
                 record_update(Table::Cont2);
             }
         }
