@@ -1171,16 +1171,6 @@ impl Worker<'_> {
                     appended_quiet = true;
                 }
 
-                // .-- Futility Pruning (~10 Elo)
-                // | At shallow depth, skip quiet moves whose eval is too low to raise alpha.
-                if !in_check && !mv.is_tactical() && !N::PV && res.move_count >= 1 && depth <= sp.fp_depth {
-                    let futility_value = static_eval + sp.fp_margin * depth;
-                    if futility_value <= res.alpha && !self.pos.gives_check(mv) {
-                        res.best_eval = res.best_eval.max(futility_value);
-                        continue;
-                    }
-                }
-
                 // .-- Late Move Pruning (~14 Elo)
                 // | At shallow depth, later quiet moves are less likely to be the best.
                 if !in_check
@@ -1261,6 +1251,16 @@ impl Worker<'_> {
                 };
 
                 let lmr_depth = depth - reduction;
+
+                // .-- Futility Pruning (~10 Elo)
+                // | At shallow depth, skip quiet moves whose eval is too low to raise alpha.
+                if !in_check && !mv.is_tactical() && !N::PV && res.move_count >= 1 && lmr_depth <= sp.fp_depth {
+                    let futility_value = static_eval + sp.fp_margin * lmr_depth;
+                    if futility_value <= res.alpha && !self.pos.gives_check(mv) {
+                        res.best_eval = res.best_eval.max(futility_value);
+                        continue;
+                    }
+                }
 
                 // .-- SEE Pruning (~20 Elo)
                 // | SEE is reliable for captures, but only a rough guide for quiets,
