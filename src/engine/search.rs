@@ -1112,6 +1112,8 @@ impl Worker<'_> {
 
                 // Count this move's nodes across aspiration retries for time management.
                 let nodes_before = searcher.nodes;
+                let extension =
+                    if depth == 1 && Some(mv) == tt_probe.mv && is_mate(tt_probe.score) && tt_probe.depth > 0 { 1 } else { 0 };
                 self.search_move::<N>(
                     searcher,
                     mv,
@@ -1122,7 +1124,7 @@ impl Worker<'_> {
                     last_critical_ply,
                     Some(i),
                     reduction,
-                    0,
+                    extension,
                     cut_node,
                 )?;
 
@@ -1312,6 +1314,10 @@ impl Worker<'_> {
                     }
                 }
 
+                if N::PV && depth == 1 && extension == 0 && Some(mv) == tt_probe.mv && is_mate(tt_probe.score) && tt_probe.depth > 0
+                {
+                    extension = 1;
+                }
                 self.search_move::<N>(
                     searcher, mv, depth, &mut res, beta, ply, last_critical_ply, None, reduction, extension, cut_node,
                 )?;
