@@ -808,9 +808,9 @@ impl Worker<'_> {
     fn negamax<N: NodeType>(
         &mut self,
         searcher: &mut Searcher,
-        depth: i32,
-        alpha: i32,
-        beta: i32,
+        mut depth: i32,
+        mut alpha: i32,
+        mut beta: i32,
         ply: usize,
         last_critical_ply: usize,
         cut_node: bool,
@@ -847,16 +847,13 @@ impl Worker<'_> {
         // .-- Mate Distance Pruning
         // | We know how close a mate can be at this ply, so don't search beyond it.
         // | Root still needs every move scored.
-        let (alpha, beta) = if N::ROOT {
-            (alpha, beta)
-        } else {
-            let a = alpha.max(mated_in(ply));
-            let b = beta.min(mate_in(ply + 1));
-            if a >= b {
-                return Ok(a);
+        if !N::ROOT {
+            alpha = alpha.max(mated_in(ply));
+            beta = beta.min(mate_in(ply + 1));
+            if alpha >= beta {
+                return Ok(alpha);
             }
-            (a, b)
-        };
+        }
 
         let alpha_orig = alpha;
         let excluded = self.stack[ply].excluded;
@@ -890,7 +887,9 @@ impl Worker<'_> {
 
         // .-- Check Extension (~11 Elo)
         // | A check can lead straight into a tactic, so search the evasion too.
-        let mut depth = if in_check && ply < 2 * searcher.iter_depth as usize { depth + 1 } else { depth };
+        if in_check && ply < 2 * searcher.iter_depth as usize {
+            depth += 1;
+        }
 
         // .-- Static Eval
         // | A score for the position without searching moves, used by pruning.
@@ -1171,47 +1170,37 @@ impl Worker<'_> {
                     appended_quiet = true;
                 }
 
-                // .-- Futility Pruning (~10 Elo)
-                // | At shallow depth, skip quiet moves whose eval is too low to raise alpha.
-                if !in_check && !mv.is_tactical() && !N::PV && res.move_count >= 1 && depth <= sp.fp_depth {
-                    let futility_value = static_eval + sp.fp_margin * depth;
-                    if futility_value <= res.alpha && !self.pos.gives_check(mv) {
-                        res.best_eval = res.best_eval.max(futility_value);
+                if !N::PV && !in_check && !mv.is_tactical() && res.move_count >= 1 {
+                    // .-- Futility Pruning (~10 Elo)
+                    // | At shallow depth, skip quiet moves whose eval is too low to raise alpha.
+                    if depth <= sp.fp_depth {
+                        let futility_value = static_eval + sp.fp_margin * depth;
+                        if futility_value <= res.alpha && !self.pos.gives_check(mv) {
+                            res.best_eval = res.best_eval.max(futility_value);
+                            continue;
+                        }
+                    }
+
+                    // .-- Late Move Pruning (~14 Elo)
+                    // | At shallow depth, later quiet moves are less likely to be the best.
+                    if depth <= sp.lmp_depth && res.move_count as i32 >= sp.lmp_base + lmp_scale * depth * depth / 100 {
+                        picker.skip_quiets();
                         continue;
                     }
-                }
 
-                // .-- Late Move Pruning (~14 Elo)
-                // | At shallow depth, later quiet moves are less likely to be the best.
-                if !in_check
-                    && !mv.is_tactical()
-                    && !N::PV
-                    && depth <= sp.lmp_depth
-                    && res.move_count as i32 >= sp.lmp_base + lmp_scale * depth * depth / 100
-                {
-                    picker.skip_quiets();
-                    continue;
-                }
+                    // .-- History Pruning (~7 Elo)
+                    // | Deeply negative history makes a quiet move a poor candidate at shallow depth.
+                    // | Promotions and killers are exempt. A killer's history can be poor in general
+                    // | and still be saving in this position.
+                    if depth <= sp.hist_prune_depth && mv != self.stack[ply].killers[0] && mv != self.stack[ply].killers[1] {
+                        let pt = self.pos.expect_piece_at(mv.from());
+                        let hist = self
+                            .history
+                            .score_quiet(self.pos.stm, pt, mv.from(), mv.to(), threats, cont1, cont2, cont4);
 
-                // .-- History Pruning (~7 Elo)
-                // | Deeply negative history makes a quiet move a poor candidate at shallow depth.
-                // | Promotions and killers are exempt. A killer's history can be poor in general
-                // | and still be saving in this position.
-                if !in_check
-                    && !N::PV
-                    && !mv.is_tactical()
-                    && res.move_count >= 1
-                    && mv != self.stack[ply].killers[0]
-                    && mv != self.stack[ply].killers[1]
-                    && depth <= sp.hist_prune_depth
-                {
-                    let pt = self.pos.expect_piece_at(mv.from());
-                    let hist = self
-                        .history
-                        .score_quiet(self.pos.stm, pt, mv.from(), mv.to(), threats, cont1, cont2, cont4);
-
-                    if hist < -sp.hist_prune_margin * depth {
-                        continue;
+                        if hist < -sp.hist_prune_margin * depth {
+                            continue;
+                        }
                     }
                 }
 
@@ -1279,8 +1268,7 @@ impl Worker<'_> {
                 // .-- Singular Extensions
                 // | A strong TT move may be holding the position together. Search the
                 // | alternatives against a bound below its score; if none reaches it, extend.
-                if !N::ROOT
-                    && !N::PV
+                if !N::PV
                     && excluded.is_null()
                     && Some(mv) == tt_probe.mv
                     && depth >= sp.singext_min_depth
@@ -1313,8 +1301,7 @@ impl Worker<'_> {
                     }
                 }
 
-                if N::PV && depth == 1 && extension == 0 && Some(mv) == tt_probe.mv && is_mate(tt_probe.score) && tt_probe.depth > 0
-                {
+                if N::PV && depth == 1 && Some(mv) == tt_probe.mv && is_mate(tt_probe.score) && tt_probe.depth > 0 {
                     extension = 1;
                 }
                 self.search_move::<N>(
