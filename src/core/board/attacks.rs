@@ -6,6 +6,7 @@ use crate::core::{
         bitboard::{BISHOP_RAYS, ROOK_RAYS, atk_bishop, atk_king, atk_knight, atk_pawn, atk_rook, between_bb},
     },
     defs::{Bitboard, Color, PieceType, Square},
+    moves::Move,
 };
 
 #[inline(always)]
@@ -41,6 +42,44 @@ pub(super) fn checkers(pos: &Position) -> Bitboard {
         return Bitboard(0);
     }
     attackers_of(pos, king_bb.lsb(), pos.stm.opposite())
+}
+
+#[inline(always)]
+pub(super) fn gives_check(pos: &Position, mv: Move) -> bool {
+    let stm = pos.stm;
+    let ksq = pos.pieces(PieceType::King, stm.opposite()).lsb();
+    let (from, to) = (mv.from(), mv.to());
+
+    let piece = mv.promo().unwrap_or(pos.piece_at(from));
+    if piece == PieceType::Knight && (atk_knight(to) & ksq.bitboard()).is_not_empty() {
+        return true;
+    }
+    if piece == PieceType::Pawn && (atk_pawn(to, stm) & ksq.bitboard()).is_not_empty() {
+        return true;
+    }
+
+    let mut occ = (pos.occ ^ from.bitboard()) | to.bitboard();
+    if mv.is_en_passant() {
+        occ ^= (to ^ 8).bitboard();
+    }
+
+    let us = pos.side_bb[stm] ^ from.bitboard();
+    let mut rooks = (pos.role_bb[PieceType::Rook] | pos.role_bb[PieceType::Queen]) & us;
+    let mut bishops = (pos.role_bb[PieceType::Bishop] | pos.role_bb[PieceType::Queen]) & us;
+    if mv.is_castling() {
+        let (king_to, rook_to) = super::make::castling_targets(from, to);
+        occ ^= to.bitboard() ^ king_to.bitboard() ^ rook_to.bitboard();
+        rooks ^= to.bitboard() ^ rook_to.bitboard();
+    }
+    if matches!(piece, PieceType::Rook | PieceType::Queen) {
+        rooks |= to.bitboard();
+    }
+    if matches!(piece, PieceType::Bishop | PieceType::Queen) {
+        bishops |= to.bitboard();
+    }
+
+    (!rooks.is_empty() && (atk_rook(ksq, occ) & rooks).is_not_empty())
+        || (!bishops.is_empty() && (atk_bishop(ksq, occ) & bishops).is_not_empty())
 }
 
 #[inline(always)]

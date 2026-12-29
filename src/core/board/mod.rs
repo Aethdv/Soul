@@ -412,6 +412,9 @@ impl Position {
     #[inline(always)]
     pub(crate) fn checkers(&self) -> Bitboard { attacks::checkers(self) }
 
+    #[inline(always)]
+    pub(crate) fn gives_check(&self, mv: Move) -> bool { attacks::gives_check(self, mv) }
+
     #[inline]
     pub(crate) fn pawn_attacks(&self, color: Color) -> Bitboard {
         let pawns = self.pieces(PieceType::Pawn, color);
