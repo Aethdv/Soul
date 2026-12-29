@@ -775,29 +775,35 @@ impl Worker<'_> {
         evaluate_generic::<i32>(&self.pos, &self.accumulator, phase, &self.eval_params, &features)
     }
 
-    #[cfg(feature = "nocorr")]
     #[inline]
-    fn corrected_eval(&self, raw_eval: i32, _ply: usize) -> i32 { raw_eval.clamp(-(MATE_BOUND - 1), MATE_BOUND - 1) }
+    fn corrected_eval(&self, raw_eval: i32, ply: usize, sp: &SearchParams) -> i32 {
+        #[cfg(feature = "nocorr")]
+        let eval = {
+            let _ = ply;
+            raw_eval
+        };
+        #[cfg(not(feature = "nocorr"))]
+        let eval = {
+            let (cont_curr, cont_prev1, cont_prev2, cont_prev3, cont_prev4) = cont_corr_contexts(&self.stack[..], ply);
+            let correction = self.history.correction(
+                self.pos.stm, self.pos.pawn_key, self.pos.minor_key, self.pos.major_key, self.pos.non_pawn_key, cont_curr,
+                cont_prev1, cont_prev2, cont_prev3, cont_prev4,
+            ) / CORRECTION_SCALE;
+            raw_eval + correction
+        };
 
-    #[cfg(not(feature = "nocorr"))]
-    #[inline]
-    fn corrected_eval(&self, raw_eval: i32, ply: usize) -> i32 {
-        let (cont_curr, cont_prev1, cont_prev2, cont_prev3, cont_prev4) = cont_corr_contexts(&self.stack[..], ply);
-        let correction = self.history.correction(
-            self.pos.stm, self.pos.pawn_key, self.pos.minor_key, self.pos.major_key, self.pos.non_pawn_key, cont_curr, cont_prev1,
-            cont_prev2, cont_prev3, cont_prev4,
-        ) / CORRECTION_SCALE;
-
-        (raw_eval + correction).clamp(-(MATE_BOUND - 1), MATE_BOUND - 1)
+        let div = sp.r50_divisor;
+        let damped = eval * (div - i32::from(self.pos.halfmove_clock)) / div;
+        damped.clamp(-(MATE_BOUND - 1), MATE_BOUND - 1)
     }
 
     /// At MAX_PLY, checked positions score as draws because there is no room to search an evasion.
-    fn max_ply_score(&mut self, nodes: u64, ply: usize) -> i32 {
+    fn max_ply_score(&mut self, nodes: u64, ply: usize, sp: &SearchParams) -> i32 {
         if self.rb_checkers().is_not_empty() {
             return draw_score(nodes);
         }
         let raw_eval = self.evaluate();
-        self.corrected_eval(raw_eval, ply)
+        self.corrected_eval(raw_eval, ply, sp)
     }
 
     /// We do negamax instead of minimax because the zero-sum symmetry folds both
@@ -837,7 +843,7 @@ impl Worker<'_> {
         }
 
         if ply >= MAX_PLY {
-            return Ok(self.max_ply_score(searcher.nodes, ply));
+            return Ok(self.max_ply_score(searcher.nodes, ply, sp));
         }
 
         // Grandchildren share these slots, so reset them once for the whole subtree.
@@ -905,7 +911,7 @@ impl Worker<'_> {
         // .-- Correction History
         // | The same pawn or piece structure can make static eval consistently too high or low.
         // | Correction history learns that bias from the gap between static eval and search score.
-        let static_eval = if in_check { tt::SCORE_NONE } else { self.corrected_eval(raw_static_eval, ply) };
+        let static_eval = if in_check { tt::SCORE_NONE } else { self.corrected_eval(raw_static_eval, ply, sp) };
 
         // Positions in check have no static eval, but we still need the previous
         // one to judge whether that side's next position is improving.
@@ -1709,7 +1715,7 @@ impl Worker<'_> {
         }
 
         if ply >= MAX_PLY {
-            return Ok(self.max_ply_score(searcher.nodes, ply));
+            return Ok(self.max_ply_score(searcher.nodes, ply, sp));
         }
 
         let alpha_orig = alpha;
@@ -1741,7 +1747,7 @@ impl Worker<'_> {
             qs_tt.eval
         } else {
             let phase = extract_phase(&self.accumulator);
-            let lazy = self.corrected_eval(evaluate_psqt(&self.pos, &self.accumulator, phase), ply);
+            let lazy = self.corrected_eval(evaluate_psqt(&self.pos, &self.accumulator, phase), ply, sp);
             let lazy_floor = lazy - lazy_eval_margin(&self.pos, phase, sp); // ~1 Elo
             if lazy_floor >= beta {
                 #[cfg(feature = "mvpstats")]
@@ -1754,7 +1760,7 @@ impl Worker<'_> {
         let mut best_eval = if in_check {
             -INF
         } else {
-            let eval = self.corrected_eval(raw_eval, ply);
+            let eval = self.corrected_eval(raw_eval, ply, sp);
             let stand_pat = if is_mate(qs_tt.score) { eval } else { tt::clamp_to_bound(qs_tt.bound, qs_tt.score, eval) };
             if stand_pat >= beta {
                 #[cfg(feature = "mvpstats")]
