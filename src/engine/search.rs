@@ -4,8 +4,6 @@ use std::{
     cmp::Reverse,
     collections::VecDeque,
     hint::{likely, unlikely},
-    io,
-    io::Write,
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -50,39 +48,6 @@ const MAX_TRACKED_CAPTURES: usize = 64;
 
 const LMR_SCALE: i32 = 1024;
 
-pub(crate) struct Searcher<'cfg> {
-    cfg:              &'cfg SearchConfig,
-    tm:               TimeManager,
-    root_moves:       Vec<RootMove>,
-    zobrist_trail:    Vec<u64>,
-    root_pos:         Position,
-    prev_pv:          PvLine,
-    prev_score:       i32,
-    pub(crate) nodes: u64,
-    sel_depth:        i32,
-    iter_depth:       i32,
-    last_print:       u128,
-    pv_history:       VecDeque<PvSnapshot>,
-    tt:               Arc<TranspositionTable>,
-}
-
-#[repr(align(64))]
-struct Worker<'h> {
-    pos:          Position,
-    accumulator:  I16x8,
-    stack:        Box<[Stack; MAX_PLY + 2]>,
-    #[cfg(not(feature = "nostore"))]
-    rowboard:     RowBoard,
-    #[cfg(not(feature = "nostore"))]
-    rb_snapshots: Box<[RbSnapshot; MAX_PLY + 2]>,
-    history:      &'h mut History,
-    /// Keyed by `pawn_key`.
-    pawn_cache:   PawnCache,
-    eval_params:  EvalParams<i32>,
-    /// Prevents nested null-move verification.
-    is_nmp_verif: bool,
-}
-
 #[derive(Clone, Default, Debug)]
 pub(crate) struct Limits {
     pub(crate) wtime:       u64,
@@ -113,108 +78,6 @@ pub(crate) struct SearchDisplay {
     pub(crate) use_ansi:      bool,
 }
 
-#[derive(Clone)]
-pub(crate) struct SearchConfig {
-    pub(crate) limits: Limits,
-    pub(crate) start_time: Instant,
-    pub(crate) stop: Arc<AtomicBool>,
-    pub(crate) display: SearchDisplay,
-    pub(crate) search_params: SearchParams,
-    pub(crate) overhead: u64,
-    pub(crate) threads: usize,
-    pub(crate) thread_id: usize,
-    /// Each thread updates only its own slot.
-    node_slots: Arc<[AtomicU64]>,
-    pub(crate) mvvlva_victim: [i32; 8],
-    pub(crate) mvvlva_attacker: [i32; 8],
-    pub(crate) see_values: [i32; 8],
-    lmr_table: Box<[i16; MAX_PLY + 1]>,
-}
-
-#[derive(Clone, Copy)]
-pub(super) struct PvLine {
-    pub(super) moves: [Move; MAX_PLY],
-    pub(super) len:   usize,
-}
-
-#[derive(Clone, Copy)]
-pub(super) struct PvSnapshot {
-    pub(super) depth:   i32,
-    pub(super) time_ms: u128,
-    pub(super) score:   i32,
-    pub(super) line:    PvLine,
-}
-
-#[derive(Clone, Copy)]
-struct Stack {
-    pv:            PvLine,
-    quiet_moves:   [Move; MAX_TRACKED_QUIETS],
-    quiet_count:   usize,
-    capture_moves: [Move; MAX_TRACKED_CAPTURES],
-    capture_count: usize,
-    killers:       [Move; 2],
-    moved_pt:      PieceType,
-    moved_to:      Square,
-    static_eval:   i32,
-    is_null:       bool,
-    /// Cutoffs at this ply since the grandparent was entered, used by the parent's LMR.
-    cutoff_count:  i32,
-    /// TT move excluded during singular verification.
-    excluded:      Move,
-}
-
-trait NodeType {
-    const PV: bool;
-    const ROOT: bool;
-    type Next: NodeType;
-}
-
-struct RootNode;
-struct PvNode;
-struct NonPvNode;
-
-impl NodeType for RootNode {
-    const PV: bool = true;
-    const ROOT: bool = true;
-    type Next = PvNode;
-}
-
-impl NodeType for PvNode {
-    const PV: bool = true;
-    const ROOT: bool = false;
-    type Next = PvNode;
-}
-
-impl NodeType for NonPvNode {
-    const PV: bool = false;
-    const ROOT: bool = false;
-    type Next = NonPvNode;
-}
-
-struct RootMove {
-    mv:    Move,
-    score: i32,
-    pv:    Box<PvLine>,
-    /// Cumulative nodes searched under this move across iterations.
-    nodes: u64,
-}
-
-struct MoveResult {
-    move_count: usize,
-    best_eval:  i32,
-    alpha:      i32,
-    best_move:  Move,
-}
-
-struct MoveUndo {
-    state: StateInfo,
-    acc:   I16x8,
-}
-
-/// Time, the node limit or a stop command cut the search short.
-#[derive(Debug)]
-struct SearchAborted;
-
 impl SearchDisplay {
     pub(crate) const SILENT: Self = Self {
         post:          false,
@@ -225,6 +88,24 @@ impl SearchDisplay {
         use_ansi:      false,
     };
     pub(crate) const DEFAULT: Self = Self { post: true, show_currmove: true, use_ansi: true, ..Self::SILENT };
+}
+
+#[derive(Clone)]
+pub(crate) struct SearchConfig {
+    pub(crate) limits: Limits,
+    pub(crate) start_time: Instant,
+    pub(crate) stop: Arc<AtomicBool>,
+    pub(crate) display: SearchDisplay,
+    pub(crate) search_params: SearchParams,
+    pub(crate) overhead: u64,
+    pub(crate) threads: usize,
+    pub(crate) thread_id: usize,
+    // Each thread updates only its own slot.
+    node_slots: Arc<[AtomicU64]>,
+    pub(crate) mvvlva_victim: [i32; 8],
+    pub(crate) mvvlva_attacker: [i32; 8],
+    pub(crate) see_values: [i32; 8],
+    lmr_table: Box<[i16; MAX_PLY + 1]>,
 }
 
 impl SearchConfig {
@@ -281,7 +162,7 @@ impl SearchConfig {
         }
     }
 
-    /// Reduction in `LMR_SCALE` units.
+    // Reduction in LMR_SCALE units.
     #[inline(always)]
     fn lmr(&self, depth: i32, move_count: usize) -> i32 {
         let sp = &self.search_params;
@@ -295,7 +176,7 @@ impl SearchConfig {
 
     fn node_slots(threads: usize) -> Arc<[AtomicU64]> { (0..threads).map(|_| AtomicU64::new(0)).collect() }
 
-    /// Most Valuable Victim, Least Valuable Attacker.
+    // Most Valuable Victim, Least Valuable Attacker.
     fn build_mvvlva(sp: &SearchParams) -> ([i32; 8], [i32; 8]) {
         let mut victim = [0; 8];
         let mut attacker = [0; 8];
@@ -315,7 +196,7 @@ impl SearchConfig {
         (victim, attacker)
     }
 
-    /// `R(d, m) = base + ln(d) · ln(m) / divisor`.
+    // R(d, m) = base + ln(d) · ln(m) / divisor.
     fn build_lmr_table() -> Box<[i16; MAX_PLY + 1]> {
         let scale = LMR_SCALE as f64;
         let mut lut = Box::new([0i16; MAX_PLY + 1]);
@@ -324,6 +205,12 @@ impl SearchConfig {
         }
         lut
     }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct PvLine {
+    pub(super) moves: [Move; MAX_PLY],
+    pub(super) len:   usize,
 }
 
 impl PvLine {
@@ -344,48 +231,115 @@ impl Default for PvLine {
     fn default() -> Self { Self::new() }
 }
 
-impl RootMove {
-    #[inline]
-    fn new(mv: Move) -> Self { Self { mv, score: -INF, pv: Box::new(PvLine::new()), nodes: 0 } }
+#[derive(Clone, Copy)]
+pub(super) struct PvSnapshot {
+    pub(super) depth:   i32,
+    pub(super) time_ms: u128,
+    pub(super) score:   i32,
+    pub(super) line:    PvLine,
 }
 
-impl Default for Stack {
-    fn default() -> Self {
+#[repr(align(64))]
+pub(crate) struct Searcher<'cfg, 'tt, 'h> {
+    pos:              Position,
+    accumulator:      I16x8,
+    cfg:              &'cfg SearchConfig,
+    tt:               &'tt TranspositionTable,
+    pub(crate) nodes: u64,
+    sel_depth:        i32,
+    stack:            Box<[Stack; MAX_PLY + 2]>,
+    #[cfg(not(feature = "nostore"))]
+    rowboard:         RowBoard,
+    #[cfg(not(feature = "nostore"))]
+    rb_snapshots:     Box<[RbSnapshot; MAX_PLY + 2]>,
+    history:          &'h mut History,
+    // Keyed by pawn_key.
+    pawn_cache:       PawnCache,
+    eval_params:      EvalParams<i32>,
+    zobrist_trail:    Vec<u64>,
+    // Prevents nested null-move verification.
+    is_nmp_verif:     bool,
+    tm:               TimeManager,
+    root_pos:         Position,
+    root_moves:       Vec<RootMove>,
+    prev_pv:          PvLine,
+    prev_score:       i32,
+    iter_depth:       i32,
+    last_print:       u128,
+    pv_history:       VecDeque<PvSnapshot>,
+}
+
+const _: () = assert!(align_of::<Searcher<'_, '_, '_>>() == 64);
+
+impl<'cfg, 'tt, 'h> Searcher<'cfg, 'tt, 'h> {
+    pub(crate) fn new(
+        cfg: &'cfg SearchConfig,
+        pos: &Position,
+        trail: &[u64],
+        tt: &'tt TranspositionTable,
+        history: &'h mut History,
+    ) -> Self {
+        let tm = Self::build_tm(cfg, pos);
+        let root_moves = gen_legal_moves(pos).iter().map(|&mv| RootMove::new(mv)).collect();
+        let mut zobrist_trail = Vec::with_capacity(1024);
+        let keep = trail.len().min(pos.halfmove_clock as usize + 1);
+        zobrist_trail.extend_from_slice(&trail[trail.len() - keep..]);
         Self {
-            pv:            PvLine::new(),
-            quiet_moves:   [Move::null(); MAX_TRACKED_QUIETS],
-            quiet_count:   0,
-            capture_moves: [Move::null(); MAX_TRACKED_CAPTURES],
-            capture_count: 0,
-            killers:       [Move::null(); 2],
-            moved_pt:      PieceType::None,
-            moved_to:      Square(0),
-            static_eval:   tt::SCORE_NONE,
-            is_null:       false,
-            cutoff_count:  0,
-            excluded:      Move::null(),
+            pos: *pos,
+            accumulator: pos.psqt_accumulator(),
+            cfg,
+            tt,
+            nodes: 0,
+            sel_depth: 0,
+            stack: boxed_array(Stack::default()),
+            #[cfg(not(feature = "nostore"))]
+            rowboard: RowBoard::from_position(pos),
+            #[cfg(not(feature = "nostore"))]
+            rb_snapshots: boxed_array(RbSnapshot::default()),
+            history,
+            pawn_cache: PawnCache::new(),
+            eval_params: EvalParams::<i32>::from_const(),
+            zobrist_trail,
+            is_nmp_verif: false,
+            tm,
+            root_pos: *pos,
+            root_moves,
+            prev_pv: PvLine::new(),
+            prev_score: -INF,
+            iter_depth: 0,
+            last_print: 0,
+            pv_history: VecDeque::new(),
         }
     }
-}
 
-impl<'cfg> Searcher<'cfg> {
-    /// The last completed iteration supplies the move if a later one is interrupted.
+    #[cfg(any(test, feature = "datagen"))]
     #[inline]
-    pub(crate) fn iterative_deepening(&mut self, history: &mut History) -> Option<Move> {
+    pub(crate) fn best_move(&self) -> Option<Move> { self.root_moves.first().map(|rm| rm.mv) }
+
+    #[cfg(feature = "datagen")]
+    #[inline]
+    pub(crate) fn best_score(&self) -> Option<i32> { self.root_moves.first().map(|rm| rm.score) }
+
+    fn build_tm(cfg: &SearchConfig, pos: &Position) -> TimeManager {
+        let phase = i32::from(pos.psqt_accumulator().to_array()[LANE_PHASE]);
+        let game_ply = u64::from(pos.fullmove_number.saturating_sub(1)) * 2 + u64::from(pos.stm == Color::Black);
+        TimeManager::new(&cfg.limits, cfg.start_time, pos.stm, cfg.overhead, phase, game_ply, &cfg.search_params)
+    }
+
+    /// The last completed iteration supplies the move if a later one is interrupted.
+    pub(crate) fn iterative_deepening(&mut self) -> Option<Move> {
         let sp = &self.cfg.search_params;
-        history.params = HistoryParams::from(sp);
+        self.history.params = HistoryParams::from(sp);
         self.nodes = 0;
 
         if self.cfg.display.go_pretty && self.cfg.limits.protocol == Protocol::Uci {
-            print!("\x1b[2J\x1b[H");
-            let _ = io::stdout().flush();
+            tui::clear_screen();
         }
 
         if let Some(perft_depth) = self.cfg.limits.perft {
             let mut board = self.root_pos;
             let mut acc = board.psqt_accumulator();
-            let bulk = self.cfg.limits.perft_bulk;
-            let nodes = crate::tools::perft::perft(&mut board, perft_depth, &mut acc, bulk);
+            let nodes = crate::tools::perft::perft(&mut board, perft_depth, &mut acc, self.cfg.limits.perft_bulk);
             println!("Nodes searched: {nodes}");
             return None;
         }
@@ -398,7 +352,9 @@ impl<'cfg> Searcher<'cfg> {
         }
 
         if self.root_moves.is_empty() {
-            self.print_best_move(None);
+            if !self.cfg.limits.silent {
+                tui::print_best_move(self.cfg.limits.protocol, &self.root_pos, None);
+            }
             return None;
         }
 
@@ -408,25 +364,8 @@ impl<'cfg> Searcher<'cfg> {
             _ => MAX_DEPTH,
         };
 
-        let root_acc = self.root_pos.psqt_accumulator();
-
-        // Keep the worker across iterations; rebuilding it would zero 287 KB
-        // of ply stack and discard the pawn cache.
-        let mut worker = Worker {
-            pos: self.root_pos,
-            accumulator: root_acc,
-            stack: boxed_array(Stack::default()),
-            #[cfg(not(feature = "nostore"))]
-            rowboard: RowBoard::from_position(&self.root_pos),
-            #[cfg(not(feature = "nostore"))]
-            rb_snapshots: boxed_array(RbSnapshot::default()),
-            history,
-            pawn_cache: PawnCache::new(),
-            eval_params: EvalParams::<i32>::from_const(),
-            is_nmp_verif: false,
-        };
-
-        let mut last_iter_elapsed = 0;
+        let root_acc = self.accumulator;
+        let mut last_iter_ms = 0;
 
         // .-- Forced Root Move
         // | With one legal move the score cannot change the choice; keep only
@@ -435,20 +374,20 @@ impl<'cfg> Searcher<'cfg> {
             self.tm.scale_base_soft(f64::from(sp.tm_single_root) / 100.0);
         }
 
-        // .-- Lazy SMP
-        // | Each thread searches independently, but they share the TT.
-        // | Different search paths let them benefit from each other's discoveries.
+        // .-- Iterative Deepening
+        // | Each depth reuses the previous iteration's TT entries and root move order.
+        // | Under Lazy SMP, threads run this loop independently over the shared TT.
         for depth in 1..=depth_limit {
             self.iter_depth = depth;
-            let elapsed = self.tm.elapsed().as_millis() as u64;
-            let prev_depth_time = elapsed.saturating_sub(last_iter_elapsed);
-            last_iter_elapsed = elapsed;
+            let elapsed_ms = self.tm.elapsed().as_millis() as u64;
+            let prev_depth_ms = elapsed_ms.saturating_sub(last_iter_ms);
+            last_iter_ms = elapsed_ms;
 
             // Fixed movetime is for this move alone; there's no later move to save it for.
             let clocked = self.cfg.limits.movetime == 0;
             if self.cfg.thread_id == 0
                 && depth > 1
-                && ((clocked && self.tm.should_stop(elapsed, prev_depth_time, sp))
+                && ((clocked && self.tm.should_stop(elapsed_ms, prev_depth_ms, sp))
                     || (self.cfg.limits.softnodes > 0 && self.nodes >= self.cfg.limits.softnodes))
             {
                 break;
@@ -485,18 +424,18 @@ impl<'cfg> Searcher<'cfg> {
             let mut asp_reduction = 0;
 
             loop {
-                worker.pos = self.root_pos;
-                worker.accumulator = root_acc;
+                self.pos = self.root_pos;
+                self.accumulator = root_acc;
                 #[cfg(not(feature = "nostore"))]
                 {
-                    worker.rowboard = RowBoard::from_position(&worker.pos);
+                    self.rowboard = RowBoard::from_position(&self.pos);
                 }
 
                 let retry_depth = (depth - asp_reduction).max(1);
 
                 // root_moves is still in last iteration's order,
                 // so root_moves[0] can miss a fail-high on another move.
-                let Ok(score) = worker.negamax::<RootNode>(self, retry_depth, alpha, beta, 0, 0, false) else {
+                let Ok(score) = self.negamax::<RootNode>(retry_depth, alpha, beta, 0, 0, false) else {
                     aborted = true;
                     break;
                 };
@@ -530,7 +469,7 @@ impl<'cfg> Searcher<'cfg> {
 
             self.root_moves.sort_by_key(|m| Reverse(m.score));
 
-            let new_score = self.root_moves[0].score;
+            let score = self.root_moves[0].score;
 
             self.tm.update(
                 &Iteration {
@@ -539,19 +478,19 @@ impl<'cfg> Searcher<'cfg> {
                     root_moves: self.root_moves.len(),
                     best_nodes: self.root_moves[0].nodes,
                     total_nodes: self.nodes,
-                    score: new_score,
+                    score,
                     prev_score: self.prev_score,
                 },
                 sp,
             );
 
             self.prev_pv = *self.root_moves[0].pv;
-            self.prev_score = self.root_moves[0].score;
+            self.prev_score = score;
             self.print_info(depth, self.prev_score, &self.prev_pv);
 
-            let elapsed = self.tm.elapsed().as_millis().max(1);
+            let time_ms = self.tm.elapsed().as_millis().max(1);
             self.pv_history
-                .push_back(PvSnapshot { depth, time_ms: elapsed, score: self.prev_score, line: self.prev_pv });
+                .push_back(PvSnapshot { depth, time_ms, score: self.prev_score, line: self.prev_pv });
 
             if self.pv_history.len() > 30 {
                 self.pv_history.pop_front();
@@ -559,255 +498,19 @@ impl<'cfg> Searcher<'cfg> {
         }
 
         let best = self.prev_pv.get(0).unwrap_or(self.root_moves[0].mv);
-        self.print_best_move(Some(best));
+        if !self.cfg.limits.silent {
+            tui::print_best_move(self.cfg.limits.protocol, &self.root_pos, Some(best));
+        }
         Some(best)
     }
 
-    fn print_best_move(&self, best: Option<Move>) {
-        if self.cfg.limits.silent {
-            return;
-        }
-        match (self.cfg.limits.protocol, best) {
-            (Protocol::Uci, mv) => println!("bestmove {}", mv.unwrap_or(Move::null()).to_uci(self.root_pos.frc_notation)),
-            (Protocol::XBoard, Some(mv)) => println!("move {}", mv.to_xboard(self.root_pos.frc_notation)),
-            (Protocol::XBoard, None) => {
-                let stm = self.root_pos.stm;
-                let king_bb = self.root_pos.pieces(PieceType::King, stm);
-                let in_check = !king_bb.is_empty() && self.root_pos.is_attacked(king_bb.lsb(), stm.opposite(), Bitboard::EMPTY);
-                let result = if !in_check {
-                    "1/2-1/2 {Stalemate}"
-                } else if stm == Color::White {
-                    "0-1 {Black mates}"
-                } else {
-                    "1-0 {White mates}"
-                };
-                println!("{result}");
-            },
-        }
-        let _ = io::stdout().flush();
-    }
-
-    #[inline]
-    pub(crate) fn new(cfg: &'cfg SearchConfig, pos: &Position, history: &[u64], tt: Arc<TranspositionTable>) -> Self {
-        let tm = Self::build_tm(cfg, pos);
-        let root_moves = gen_legal_moves(pos).iter().map(|&mv| RootMove::new(mv)).collect();
-        let mut trail = Vec::with_capacity(1024);
-        Self::fill_trail(&mut trail, pos, history);
-        Self {
-            cfg,
-            tm,
-            root_moves,
-            zobrist_trail: trail,
-            root_pos: *pos,
-            prev_pv: PvLine::new(),
-            pv_history: VecDeque::new(),
-            prev_score: -INF,
-            nodes: 0,
-            sel_depth: 0,
-            iter_depth: 0,
-            last_print: 0,
-            tt,
-        }
-    }
-
-    #[cfg(any(test, feature = "datagen"))]
-    #[inline]
-    pub(crate) fn best_move(&self) -> Option<Move> { self.root_moves.first().map(|rm| rm.mv) }
-
-    #[cfg(feature = "datagen")]
-    #[inline]
-    pub(crate) fn best_score(&self) -> Option<i32> { self.root_moves.first().map(|rm| rm.score) }
-
-    /// `history` must end with the root hash.
-    fn fill_trail(trail: &mut Vec<u64>, pos: &Position, history: &[u64]) {
-        trail.clear();
-        let keep = history.len().min(pos.halfmove_clock as usize + 1);
-        trail.extend_from_slice(&history[history.len() - keep..]);
-    }
-
-    fn build_tm(cfg: &SearchConfig, pos: &Position) -> TimeManager {
-        let phase = i32::from(pos.psqt_accumulator().to_array()[LANE_PHASE]);
-        let game_ply = u64::from(pos.fullmove_number.saturating_sub(1)) * 2 + u64::from(pos.stm == Color::Black);
-        TimeManager::new(&cfg.limits, cfg.start_time, pos.stm, cfg.overhead, phase, game_ply, &cfg.search_params)
-    }
-
-    #[inline]
-    fn check_signals(&mut self) -> bool {
-        self.cfg.node_slots[self.cfg.thread_id].store(self.nodes, Ordering::Relaxed);
-
-        if self.cfg.stop.load(Ordering::Relaxed)
-            || self.tm.is_hard_limit_reached()
-            || (self.cfg.limits.nodes > 0 && self.node_count() >= self.cfg.limits.nodes)
-        {
-            self.cfg.stop.store(true, Ordering::Relaxed);
-            // Signal the pool to stop, but finish depth 1 so bestmove comes from search.
-            return self.iter_depth > 1;
-        }
-
-        if self.cfg.display.go_pretty {
-            let now = self.tm.elapsed().as_millis();
-            if now - self.last_print > PRINT_UPDATE_MS {
-                self.last_print = now;
-                self.print_realtime();
-            }
-        }
-
-        false
-    }
-
-    /// Each thread updates its slot every `NODE_CHECK_INTERVAL` nodes.
-    #[inline(always)]
-    fn node_count(&self) -> u64 { self.cfg.node_slots.iter().map(|s| s.load(Ordering::Relaxed)).sum() }
-
-    #[cold]
-    fn search_info_data<'a>(&'a self, depth: i32, score: i32, pv: &'a PvLine) -> tui::SearchInfoData<'a> {
-        let ms = self.tm.elapsed().as_millis().max(1);
-        let total = self.node_count();
-        let nps = (u128::from(total) * 1000) / ms;
-        tui::SearchInfoData {
-            bound: tui::ScoreBound::Exact,
-            depth,
-            score,
-            pv,
-            sel_depth: self.sel_depth,
-            nodes: total,
-            nps: u64::try_from(nps).unwrap_or(u64::MAX),
-            time_ms: ms,
-            hashfull: self.tt.hashfull(),
-            history: &self.pv_history,
-            board: &self.root_pos,
-            display: &self.cfg.display,
-        }
-    }
-
-    #[cold]
-    fn print_line(&self, depth: i32, score: i32, pv: &PvLine, bound: tui::ScoreBound) {
-        let mut data = self.search_info_data(depth, score, pv);
-        data.bound = bound;
-
-        if self.cfg.display.go_pretty && self.cfg.limits.protocol == Protocol::Uci {
-            tui::print_pretty_search_info(&data);
-        } else {
-            tui::print_search_info(self.cfg.limits.protocol, &data);
-        }
-    }
-
-    #[cold]
-    fn print_info(&self, depth: i32, score: i32, pv: &PvLine) {
-        if self.cfg.limits.silent || !self.cfg.display.post {
-            return;
-        }
-        self.print_line(depth, score, pv, tui::ScoreBound::Exact);
-    }
-
-    #[cold]
-    fn print_bound(&self, depth: i32, score: i32, bound: tui::ScoreBound) {
-        if self.cfg.limits.silent || !self.cfg.display.post || is_mate(score) || self.root_moves[0].pv.len == 0 {
-            return;
-        }
-        self.print_line(depth, score, &self.root_moves[0].pv, bound);
-    }
-
-    #[cold]
-    #[inline]
-    fn print_currmove(&self, depth: i32, mv: Move, move_number: usize) {
-        if self.cfg.limits.silent
-            || self.cfg.display.go_pretty
-            || self.cfg.limits.protocol != Protocol::Uci
-            || !self.cfg.display.show_currmove
-            || self.nodes < CURRMOVE_NODE_THRESHOLD
-        {
-            return;
-        }
-        println!("info depth {depth} currmove {} currmovenumber {move_number}", mv.to_uci(self.root_pos.frc_notation));
-    }
-
-    #[cold]
-    fn print_realtime(&self) {
-        if self.cfg.limits.silent || self.prev_pv.len == 0 {
-            return;
-        }
-
-        let data = self.search_info_data(self.iter_depth, self.prev_score, &self.prev_pv);
-        tui::print_pretty_search_info(&data);
-    }
-}
-
-/// Builds the array through a `Vec` to avoid a stack-sized temporary.
-fn boxed_array<T: Clone, const N: usize>(value: T) -> Box<[T; N]> {
-    vec![value; N].into_boxed_slice().try_into().unwrap_or_else(|_| unreachable!())
-}
-
-fn lerp(from: i32, to: i32, pct: i32) -> i32 { (from * (100 - pct) + to * pct) / 100 }
-
-/// Continuation-history contexts from 1, 2, and 4 plies back.
-fn cont_contexts(stack: &[Stack], ply: usize) -> (ContContext, ContContext, ContContext) {
-    let at = |back: usize| {
-        if ply >= back {
-            ContContext { pt: stack[ply - back].moved_pt, to: stack[ply - back].moved_to }
-        } else {
-            ContContext::default()
-        }
-    };
-
-    (at(1), at(2), at(4))
-}
-
-#[inline(always)]
-fn cont_corr_contexts(stack: &[Stack], ply: usize) -> (ContContext, ContContext, ContContext, ContContext, ContContext) {
-    let at = |back: usize| {
-        if ply >= back {
-            ContContext { pt: stack[ply - back].moved_pt, to: stack[ply - back].moved_to }
-        } else {
-            ContContext::default()
-        }
-    };
-
-    (at(1), at(2), at(3), at(4), at(5))
-}
-
-impl Worker<'_> {
-    #[inline]
-    fn evaluate(&mut self) -> i32 {
-        let phase = extract_phase(&self.accumulator);
-        let pawn = self.pawn_cache.probe(&self.pos);
-        let features = SharedFeatures::with_pawn(&self.pos, &pawn, self.rb_store());
-        evaluate_generic::<i32>(&self.pos, &self.accumulator, phase, &self.eval_params, &features)
-    }
-
-    #[cfg(feature = "nocorr")]
-    #[inline]
-    fn corrected_eval(&self, raw_eval: i32, _ply: usize) -> i32 { raw_eval.clamp(-(MATE_BOUND - 1), MATE_BOUND - 1) }
-
-    #[cfg(not(feature = "nocorr"))]
-    #[inline]
-    fn corrected_eval(&self, raw_eval: i32, ply: usize) -> i32 {
-        let (cont_curr, cont_prev1, cont_prev2, cont_prev3, cont_prev4) = cont_corr_contexts(&self.stack[..], ply);
-        let correction = self.history.correction(
-            self.pos.stm, self.pos.pawn_key, self.pos.minor_key, self.pos.major_key, self.pos.non_pawn_key, cont_curr, cont_prev1,
-            cont_prev2, cont_prev3, cont_prev4,
-        ) / CORRECTION_SCALE;
-
-        (raw_eval + correction).clamp(-(MATE_BOUND - 1), MATE_BOUND - 1)
-    }
-
-    /// At MAX_PLY, checked positions score as draws because there is no room to search an evasion.
-    fn max_ply_score(&mut self, nodes: u64, ply: usize) -> i32 {
-        if self.rb_checkers().is_not_empty() {
-            return draw_score(nodes);
-        }
-        let raw_eval = self.evaluate();
-        self.corrected_eval(raw_eval, ply)
-    }
-
-    /// We do negamax instead of minimax because the zero-sum symmetry folds both
-    /// players into one recursion. Scores are side-to-move relative, negated at
-    /// every return, and `NodeType` stays three-way instead of six.
-    ///
-    /// Returns `Err` once `check_signals` calls for a stop.
+    // We do negamax instead of minimax because the zero-sum symmetry folds both
+    // players into one recursion. Scores are side-to-move relative, negated at
+    // every return, and NodeType stays three-way instead of six.
+    //
+    // Returns Err once check_signals calls for a stop.
     fn negamax<N: NodeType>(
         &mut self,
-        searcher: &mut Searcher,
         mut depth: i32,
         mut alpha: i32,
         mut beta: i32,
@@ -816,28 +519,26 @@ impl Worker<'_> {
         cut_node: bool,
     ) -> Result<i32, SearchAborted> {
         if depth <= 0 {
-            return self.qsearch::<N>(searcher, alpha, beta, ply, None, 0);
+            return self.qsearch::<N>(alpha, beta, ply, None, 0);
         }
 
         self.stack[ply].pv.len = 0;
-        let sp = &searcher.cfg.search_params;
+        let sp = &self.cfg.search_params;
 
-        if searcher.nodes.is_multiple_of(NODE_CHECK_INTERVAL) && searcher.check_signals() {
+        if self.nodes.is_multiple_of(NODE_CHECK_INTERVAL) && self.check_signals() {
             return Err(SearchAborted);
         }
 
-        searcher.nodes += 1;
+        self.nodes += 1;
 
-        if self.is_draw(ply, &searcher.zobrist_trail) {
-            return Ok(draw_score(searcher.nodes));
+        if self.is_draw(ply) {
+            return Ok(draw_score(self.nodes));
         }
 
-        if ply as i32 > searcher.sel_depth {
-            searcher.sel_depth = ply as i32;
-        }
+        self.sel_depth = self.sel_depth.max(ply as i32);
 
         if ply >= MAX_PLY {
-            return Ok(self.max_ply_score(searcher.nodes, ply));
+            return Ok(self.max_ply_score(ply));
         }
 
         // Grandchildren share these slots, so reset them once for the whole subtree.
@@ -865,38 +566,36 @@ impl Worker<'_> {
         // |
         // | Singular verification excludes the TT move, so the stored
         // | score can't tell us whether that move stands alone.
-        let tt_probe = if excluded.is_null() { searcher.tt.probe(&self.pos, ply) } else { TtData::NONE };
-        let tt_pv = N::PV || tt_probe.pv;
+        let tt_data = if excluded.is_null() { self.tt.probe(&self.pos, ply) } else { TtData::NONE };
+        let tt_pv = N::PV || tt_data.pv;
+        let tt_cutoff = !N::PV && tt_data.depth >= depth && tt::can_cutoff(tt_data.bound, tt_data.score, alpha, beta);
 
         #[cfg(feature = "mvpstats")]
         if excluded.is_null() {
-            let tt_cutoff = !N::PV && tt_probe.depth >= depth && tt::can_cutoff(tt_probe.bound, tt_probe.score, alpha, beta);
-            crate::engine::mvpstats::record_main_tt(tt_probe.bound != tt::Bound::None, tt_cutoff);
+            crate::engine::mvpstats::record_main_tt(tt_data.bound != tt::Bound::None, tt_cutoff);
         }
 
-        #[rustfmt::skip]
-        if !N::PV
-            && tt_probe.depth >= depth
-            && tt::can_cutoff(tt_probe.bound, tt_probe.score, alpha, beta)
-        {
-            return Ok(tt_probe.score);
+        if tt_cutoff {
+            return Ok(tt_data.score);
         }
 
         let checkers = self.rb_checkers();
         let in_check = checkers.is_not_empty();
+        let stm = self.pos.stm;
+        let opp = stm.opposite();
 
         // .-- Check Extension (~11 Elo)
         // | A check can lead straight into a tactic, so search the evasion too.
-        if in_check && ply < 2 * searcher.iter_depth as usize {
+        if in_check && ply < 2 * self.iter_depth as usize {
             depth += 1;
         }
 
         // .-- Static Eval
         // | A score for the position without searching moves, used by pruning.
-        let raw_static_eval = if in_check {
+        let raw_eval = if in_check {
             tt::SCORE_NONE
-        } else if tt_probe.eval != tt::SCORE_NONE {
-            tt_probe.eval
+        } else if tt_data.eval != tt::SCORE_NONE {
+            tt_data.eval
         } else {
             self.evaluate()
         };
@@ -904,110 +603,91 @@ impl Worker<'_> {
         // .-- Correction History
         // | The same pawn or piece structure can make static eval consistently too high or low.
         // | Correction history learns that bias from the gap between static eval and search score.
-        let static_eval = if in_check { tt::SCORE_NONE } else { self.corrected_eval(raw_static_eval, ply) };
+        let static_eval = if in_check { tt::SCORE_NONE } else { self.corrected_eval(raw_eval, ply) };
 
         // Positions in check have no static eval, but we still need the previous
         // one to judge whether that side's next position is improving.
-        self.stack[ply].static_eval = if in_check && ply >= 2 { self.stack[ply - 2].static_eval } else { static_eval };
+        let prev_eval = if ply >= 2 { self.stack[ply - 2].static_eval } else { tt::SCORE_NONE };
+        self.stack[ply].static_eval = if in_check { prev_eval } else { static_eval };
 
         // .-- Improving Flag
         // | Has our position strengthened since our last turn?
         // | Without an earlier eval to compare against, count it as improving.
-        let improving = !in_check
-            && (ply >= 2)
-                .then(|| self.stack[ply - 2].static_eval)
-                .filter(|&e| e != tt::SCORE_NONE)
-                .is_none_or(|past| static_eval > past);
+        let improving = !in_check && (prev_eval == tt::SCORE_NONE || static_eval > prev_eval);
 
         // .-- TT-Clamped Eval
         // | A mate score is a distance, not an evaluation, so we don't use it to clamp static eval.
-        let tt_clamped_eval = if is_mate(tt_probe.score) {
+        let tt_clamped_eval = if is_mate(tt_data.score) {
             static_eval
         } else {
-            tt::clamp_to_bound(tt_probe.bound, tt_probe.score, static_eval)
+            tt::clamp_to_bound(tt_data.bound, tt_data.score, static_eval)
         };
 
-        // .-- Reverse Futility Pruning (~52 Elo)
-        // | If eval clears beta by the margin, prune without searching.
-        // | Blend the result toward beta to temper the unsearched estimate.
-        #[rustfmt::skip]
-        if !in_check
-            && !N::PV
-            && excluded.is_null()
-            && depth <= sp.rfp_depth
-            && !is_mate(tt_clamped_eval)
-        {
-            let margin = sp.rfp_base_margin
-                + sp.rfp_margin * (depth - improving as i32)
-                + sp.rfp_quad_margin * depth * depth;
+        if !N::PV && !in_check && excluded.is_null() {
+            // .-- Reverse Futility Pruning (~52 Elo)
+            // | If eval clears beta by the margin, prune without searching.
+            // | Blend the result toward beta to temper the unsearched estimate.
+            if depth <= sp.rfp_depth && !is_mate(tt_clamped_eval) {
+                let margin = sp.rfp_base_margin + sp.rfp_margin * (depth - improving as i32) + sp.rfp_quad_margin * depth * depth;
 
-            if tt_clamped_eval - margin >= beta {
-                return Ok(lerp(tt_clamped_eval, beta, sp.rfp_blend));
-            }
-        }
-
-        // .-- Razoring (~17 Elo)
-        // | If eval is far below alpha, let qsearch see if tactics can
-        // | save the position before committing to a full-depth search.
-        if !in_check
-            && !N::PV
-            && excluded.is_null()
-            && depth <= sp.razoring_depth
-            && static_eval + sp.razoring_margin * depth < alpha
-            && alpha.abs() < 2000
-        {
-            let score = self.qsearch::<N>(searcher, alpha, beta, ply, None, 0)?;
-            if score <= alpha {
-                return Ok(score);
-            }
-        }
-
-        // .-- Null Move Pruning (~85 Elo)
-        // | Give the opponent a free move. If we still beat beta,
-        // | assume a legal move can do the same and skip the full search.
-        // | With only pawns left, passing can be better than moving. That's zugzwang.
-        if !in_check
-            && !N::PV
-            && excluded.is_null()
-            && !self.stack[ply].is_null
-            && !self.is_nmp_verif
-            && depth >= sp.nmp_min_depth
-            && tt_clamped_eval - sp.nmp_margin >= beta
-            && self.pos.has_non_pawn_material(self.pos.stm)
-        {
-            let eval_r = ((tt_clamped_eval - beta) / sp.nmp_eval_divisor).min(sp.nmp_eval_max);
-            let r = sp.nmp_base_r + depth / sp.nmp_depth_divisor + eval_r;
-            let null_depth = (depth - r - sp.nmp_ply_offset).max(0);
-
-            self.stack[ply].moved_pt = PieceType::None;
-            self.stack[ply + 1].is_null = true;
-
-            let undo = self.pos.make_null_move();
-            searcher.zobrist_trail.push(self.pos.hash);
-
-            let score = self.negamax::<NonPvNode>(searcher, null_depth, -beta, -beta + 1, ply + 1, ply + 1, !cut_node);
-
-            searcher.zobrist_trail.pop();
-            self.pos.unmake_null_move(&undo);
-            self.stack[ply + 1].is_null = false;
-
-            let score = -score?;
-            if score >= beta && !is_loss(score) {
-                let null_score = if is_win(score) { beta } else { score };
-
-                // .-- NMP Verification Search (~1 Elo)
-                // | A deep null-move cutoff might be a zugzwang or a false cutoff.
-                // | Verify it with null move pruning disabled; shallow nodes skip the cost.
-                if depth <= sp.nmp_verif_min_depth {
-                    return Ok(null_score);
+                if tt_clamped_eval - margin >= beta {
+                    return Ok(lerp(tt_clamped_eval, beta, sp.rfp_blend));
                 }
+            }
 
-                self.is_nmp_verif = true;
-                let verif = self.negamax::<NonPvNode>(searcher, null_depth, beta - 1, beta, ply, last_critical_ply, false);
-                self.is_nmp_verif = false;
+            // .-- Razoring (~17 Elo)
+            // | If eval is far below alpha, let qsearch see if tactics can
+            // | save the position before committing to a full-depth search.
+            if depth <= sp.razoring_depth && static_eval + sp.razoring_margin * depth < alpha && alpha.abs() < 2000 {
+                let score = self.qsearch::<N>(alpha, beta, ply, None, 0)?;
+                if score <= alpha {
+                    return Ok(score);
+                }
+            }
 
-                if verif? >= beta {
-                    return Ok(null_score);
+            // .-- Null Move Pruning (~85 Elo)
+            // | Give the opponent a free move. If we still beat beta,
+            // | assume a legal move can do the same and skip the full search.
+            // | With only pawns left, passing can be better than moving. That's zugzwang.
+            if !self.stack[ply].is_null
+                && !self.is_nmp_verif
+                && depth >= sp.nmp_min_depth
+                && tt_clamped_eval - sp.nmp_margin >= beta
+                && self.pos.has_non_pawn_material(stm)
+            {
+                let eval_r = ((tt_clamped_eval - beta) / sp.nmp_eval_divisor).min(sp.nmp_eval_max);
+                let r = sp.nmp_base_r + depth / sp.nmp_depth_divisor + eval_r;
+                let null_depth = (depth - r - sp.nmp_ply_offset).max(0);
+
+                self.stack[ply].moved_pt = PieceType::None;
+                self.stack[ply + 1].is_null = true;
+
+                let undo = self.pos.make_null_move();
+                self.zobrist_trail.push(self.pos.hash);
+
+                let score = -self.negamax::<NonPvNode>(null_depth, -beta, -beta + 1, ply + 1, ply + 1, !cut_node)?;
+
+                self.zobrist_trail.pop();
+                self.pos.unmake_null_move(&undo);
+                self.stack[ply + 1].is_null = false;
+
+                if score >= beta && !is_loss(score) {
+                    let null_score = if is_win(score) { beta } else { score };
+
+                    // .-- NMP Verification Search (~1 Elo)
+                    // | A deep null-move cutoff might be a zugzwang or a false cutoff.
+                    // | Verify it with null move pruning disabled; shallow nodes skip the cost.
+                    if depth <= sp.nmp_verif_min_depth {
+                        return Ok(null_score);
+                    }
+
+                    self.is_nmp_verif = true;
+                    let verif_score = self.negamax::<NonPvNode>(null_depth, beta - 1, beta, ply, last_critical_ply, false)?;
+                    self.is_nmp_verif = false;
+
+                    if verif_score >= beta {
+                        return Ok(null_score);
+                    }
                 }
             }
         }
@@ -1015,29 +695,26 @@ impl Worker<'_> {
         // .-- Internal Iterative Reduction (~14 Elo)
         // | Without a TT move to guide ordering, search a little shallower
         // | to find one for later visits.
-        if !N::ROOT && excluded.is_null() && depth >= sp.iir_depth && tt_probe.mv.is_none() {
+        if !N::ROOT && excluded.is_null() && depth >= sp.iir_depth && tt_data.mv.is_none() {
             depth -= sp.iir_reduction;
         }
 
         // We scan pins once per node and reuse them for legality and SEE.
         let pins = Pins::new(&self.pos);
+        let ksq = pins.king(stm);
+        let pinned = pins.pinned(stm);
 
         // .-- ProbCut (~4 Elo)
         // | If a shallow search clears beta comfortably, the full-depth search likely will too.
         // | SEE and qsearch filter captures before the reduced-depth search.
         let probcut_beta = beta + sp.probcut_margin;
         let probcut_depth = (depth - sp.probcut_reduction).max(1);
-        let tt_blocks_probcut = tt_probe.depth >= probcut_depth
-            && matches!(tt_probe.bound, tt::Bound::Upper | tt::Bound::Exact)
-            && tt_probe.score < probcut_beta;
+        let tt_blocks_probcut = tt_data.depth >= probcut_depth
+            && matches!(tt_data.bound, tt::Bound::Upper | tt::Bound::Exact)
+            && tt_data.score < probcut_beta;
 
         if !N::PV && !in_check && excluded.is_null() && depth >= sp.probcut_depth_min && !is_mate(beta) && !tt_blocks_probcut {
-            let stm = self.pos.stm;
-            let opp = stm.opposite();
-            let ksq = pins.king(stm);
-            let pinned = pins.pinned(stm);
-
-            let mut picker = MovePicker::new_qsearch(tt_probe.mv.filter(|mv| mv.is_capture()), searcher.cfg, pins, false);
+            let mut picker = MovePicker::new_qsearch(tt_data.mv.filter(|mv| mv.is_capture()), self.cfg, pins, false);
 
             self.rb_snapshot(ply);
 
@@ -1046,298 +723,301 @@ impl Worker<'_> {
                     continue;
                 }
 
-                if !see_ge(&self.pos, mv, probcut_beta - static_eval, &pins, &searcher.cfg.see_values) {
+                if !see_ge(&self.pos, mv, probcut_beta - static_eval, &pins, &self.cfg.see_values) {
                     continue;
                 }
 
-                let undo = self.push_move(&mut searcher.zobrist_trail, mv, ply);
-                searcher.tt.prefetch(self.pos.hash);
+                let undo = self.push_move(mv, ply);
+                self.tt.prefetch(self.pos.hash);
 
-                let qscore = self.qsearch::<NonPvNode>(searcher, -probcut_beta, -probcut_beta + 1, ply + 1, Some(mv.to()), 0);
-                let value = match qscore {
-                    Ok(v) if -v >= probcut_beta => self
-                        .negamax::<NonPvNode>(
-                            searcher,
-                            probcut_depth,
-                            -probcut_beta,
-                            -probcut_beta + 1,
-                            ply + 1,
-                            last_critical_ply,
-                            !cut_node,
-                        )
-                        .map(|x| -x),
+                let mut score = -self.qsearch::<NonPvNode>(-probcut_beta, -probcut_beta + 1, ply + 1, Some(mv.to()), 0)?;
+                if score >= probcut_beta {
+                    score = -self.negamax::<NonPvNode>(
+                        probcut_depth,
+                        -probcut_beta,
+                        -probcut_beta + 1,
+                        ply + 1,
+                        last_critical_ply,
+                        !cut_node,
+                    )?;
+                }
 
-                    Ok(v) => Ok(-v),
-                    Err(e) => Err(e),
-                };
+                self.pop_move(mv, ply, undo);
 
-                self.pop_move(&mut searcher.zobrist_trail, mv, ply, undo);
+                if score >= probcut_beta {
+                    self.tt
+                        .store(self.pos.hash, ply, probcut_depth + 1, score, mv, tt::Bound::Lower, tt_pv, raw_eval);
 
-                let value = value?;
-                if value >= probcut_beta {
-                    searcher
-                        .tt
-                        .store(self.pos.hash, ply, probcut_depth + 1, value, mv, tt::Bound::Lower, tt_pv, raw_static_eval);
-
-                    if is_mate(value) {
-                        return Ok(value);
+                    if is_mate(score) {
+                        return Ok(score);
                     }
 
-                    return Ok(lerp(value, beta, sp.probcut_blend));
+                    return Ok(lerp(score, beta, sp.probcut_blend));
                 }
+            }
+        }
+
+        let tt_move = tt_data.mv.filter(|&mv| is_legal(&self.pos, mv, ksq, pinned, checkers, opp));
+        let mut tt_extension = i32::from(N::PV && depth == 1 && tt_move.is_some() && is_mate(tt_data.score) && tt_data.depth > 0);
+
+        // .-- Singular Extensions
+        // | A strong TT move may be holding the position together.
+        // | Search the alternatives against a bound below its score; if none reaches it, extend.
+        if !N::PV
+            && excluded.is_null()
+            && let Some(mv) = tt_move
+            && depth >= sp.singext_min_depth
+            && tt_data.depth >= depth - sp.singext_tt_depth
+            && tt_data.bound != tt::Bound::Upper
+            && !is_mate(tt_data.score)
+        {
+            let sing_beta = (tt_data.score - depth * sp.singext_margin).max(-MATE_BOUND);
+            let sing_depth = (depth - 1) / sp.singext_depth_div;
+
+            // Verification runs at this ply and overwrites stack[ply].
+            let saved = self.stack[ply];
+            self.stack[ply].excluded = mv;
+            let sing_score = self.negamax::<NonPvNode>(sing_depth, sing_beta - 1, sing_beta, ply, ply, cut_node)?;
+            self.stack[ply] = saved;
+
+            if sing_score < sing_beta {
+                tt_extension = 1;
+                tt_extension += i32::from(sing_score < sing_beta - sp.singext_double_margin);
+            } else if sing_score >= beta {
+                // .-- Multicut (~15 Elo)
+                // | The search still clears beta without the TT move, so this is a multicut.
+                // | Mate distances are unreliable with that move excluded, therefore return
+                // | beta for mates and the score itself otherwise.
+                return Ok(if is_mate(sing_score) { beta } else { sing_score });
             }
         }
 
         // .-- Move loop ----------------------------------------------------------------
 
-        let mut res = MoveResult { move_count: 0, best_eval: -INF, alpha, best_move: Move::null() };
+        let threats = if N::ROOT { Bitboard::EMPTY } else { self.rb_attacked_squares(opp) };
+        let (cont1, cont2, cont4) = if N::ROOT { Default::default() } else { cont_contexts(&self.stack[..], ply) };
+        let lmp_scale = (sp.lmp_scale + if improving { sp.lmp_imp } else { -sp.lmp_imp }).max(0);
 
-        if N::ROOT {
-            self.rb_snapshot(ply);
-
-            for i in 0..searcher.root_moves.len() {
-                let mv = searcher.root_moves[i].mv;
-
-                // .-- Root LMR (~21 Elo)
-                // | Root moves are ordered by the previous iteration, so later moves
-                // | are our worst guesses. Scout them at reduced depth; if one beats
-                // | alpha, search it again at full depth.
-                let reduction = if depth >= sp.lmr_min_depth && i >= 1 && !mv.is_tactical() && !in_check {
-                    let max_r = (depth - sp.lmr_retained).max(0) * LMR_SCALE;
-                    searcher.cfg.lmr(depth, i + 1).clamp(0, max_r) / LMR_SCALE
-                } else {
-                    0
-                };
-
-                // Count this move's nodes across aspiration retries for time management.
-                let nodes_before = searcher.nodes;
-                let extension =
-                    if depth == 1 && Some(mv) == tt_probe.mv && is_mate(tt_probe.score) && tt_probe.depth > 0 { 1 } else { 0 };
-                self.search_move::<N>(
-                    searcher,
-                    mv,
-                    depth,
-                    &mut res,
-                    beta,
-                    ply,
-                    last_critical_ply,
-                    Some(i),
-                    reduction,
-                    extension,
-                    cut_node,
-                )?;
-
-                searcher.root_moves[i].nodes += searcher.nodes - nodes_before;
-
-                if res.alpha >= beta {
-                    break;
-                }
-            }
-        } else {
-            let stm = self.pos.stm;
-            let opp = stm.opposite();
-            let threats = self.rb_attacked_squares(opp);
-            let ksq = pins.king(stm);
-            let pinned = pins.pinned(stm);
-
+        if !N::ROOT {
             self.stack[ply].quiet_count = 0;
             self.stack[ply].capture_count = 0;
+        }
 
-            let (cont1, cont2, cont4) = cont_contexts(&self.stack[..], ply);
+        let mut picker = MovePicker::new(tt_move, self.cfg, pins, self.stack[ply].killers, threats, cont1, cont2, cont4);
+        self.rb_snapshot(ply);
 
-            let mut picker =
-                MovePicker::new(tt_probe.mv, searcher.cfg, pins, self.stack[ply].killers, threats, cont1, cont2, cont4);
+        let mut move_count = 0usize;
+        let mut best_score = -INF;
+        let mut best_move = Move::null();
 
-            self.rb_snapshot(ply);
-
-            let lmp_scale = (sp.lmp_scale + if improving { sp.lmp_imp } else { -sp.lmp_imp }).max(0);
-
-            while let Some(mv) = picker.next(&self.pos, self.rb_rows(), self.history) {
-                if !is_legal(&self.pos, mv, ksq, pinned, checkers, opp) {
+        loop {
+            let mv = if N::ROOT {
+                if move_count >= self.root_moves.len() {
+                    break;
+                }
+                self.root_moves[move_count].mv
+            } else {
+                let Some(mv) = picker.next(&self.pos, self.rb_rows(), self.history) else {
+                    break;
+                };
+                if mv == excluded || !is_legal(&self.pos, mv, ksq, pinned, checkers, opp) {
                     continue;
                 }
+                mv
+            };
 
-                if mv == excluded {
-                    continue;
-                }
+            let mut pushed_quiet = false;
 
-                let mut appended_quiet = false;
-
+            if !N::ROOT {
                 if mv.uses_quiet_history() && self.stack[ply].quiet_count < MAX_TRACKED_QUIETS {
                     let count = self.stack[ply].quiet_count;
                     self.stack[ply].quiet_moves[count] = mv;
                     self.stack[ply].quiet_count += 1;
-                    appended_quiet = true;
+                    pushed_quiet = true;
                 }
 
-                if !N::PV && !in_check && !mv.is_tactical() && res.move_count >= 1 {
+                if !N::PV && !in_check && !mv.is_tactical() && move_count >= 1 {
                     // .-- Futility Pruning (~10 Elo)
                     // | At shallow depth, skip quiet moves whose eval is too low to raise alpha.
                     if depth <= sp.fp_depth {
-                        let futility_value = static_eval + sp.fp_margin * depth;
-                        if futility_value <= res.alpha && !self.pos.gives_check(mv) {
-                            res.best_eval = res.best_eval.max(futility_value);
+                        let futility_eval = static_eval + sp.fp_margin * depth;
+                        if futility_eval <= alpha && !self.pos.gives_check(mv) {
+                            best_score = best_score.max(futility_eval);
                             continue;
                         }
                     }
 
                     // .-- Late Move Pruning (~14 Elo)
                     // | At shallow depth, later quiet moves are less likely to be the best.
-                    if depth <= sp.lmp_depth && res.move_count as i32 >= sp.lmp_base + lmp_scale * depth * depth / 100 {
+                    if depth <= sp.lmp_depth && move_count as i32 >= sp.lmp_base + lmp_scale * depth * depth / 100 {
                         picker.skip_quiets();
                         continue;
                     }
 
                     // .-- History Pruning (~7 Elo)
                     // | Deeply negative history makes a quiet move a poor candidate at shallow depth.
-                    // | Promotions and killers are exempt. A killer's history can be poor in general
+                    // | Killers are exempt; a killer's history can be poor in general
                     // | and still be saving in this position.
                     if depth <= sp.hist_prune_depth && mv != self.stack[ply].killers[0] && mv != self.stack[ply].killers[1] {
                         let pt = self.pos.expect_piece_at(mv.from());
-                        let hist = self
-                            .history
-                            .score_quiet(self.pos.stm, pt, mv.from(), mv.to(), threats, cont1, cont2, cont4);
+                        let hist = self.history.score_quiet(stm, pt, mv.from(), mv.to(), threats, cont1, cont2, cont4);
 
                         if hist < -sp.hist_prune_margin * depth {
                             continue;
                         }
                     }
                 }
+            }
 
-                // .-- Late Move Reductions (~90 Elo)
-                // | Later quiets are less likely to beat alpha, so scout them at reduced depth.
-                // | A reduced scout that beats alpha gets a full-depth re-search.
-                let reduction = if depth >= sp.lmr_min_depth && res.move_count >= 1 && !mv.is_tactical() && !in_check {
-                    let mut r = searcher.cfg.lmr(depth, res.move_count + 1);
+            // .-- Late Move Reductions (~90 Elo; ~21 Elo at root)
+            // | Later quiets are less likely to beat alpha, so scout them at reduced depth.
+            // | A reduced scout that beats alpha gets a full-depth re-search.
+            let mut reduction = if depth >= sp.lmr_min_depth && move_count >= 1 && !mv.is_tactical() && !in_check {
+                let mut r = self.cfg.lmr(depth, move_count + 1);
+                if !N::ROOT {
                     let pt = self.pos.expect_piece_at(mv.from());
-                    let hist = self
-                        .history
-                        .score_quiet(self.pos.stm, pt, mv.from(), mv.to(), threats, cont1, cont2, cont4);
+                    let hist = self.history.score_quiet(stm, pt, mv.from(), mv.to(), threats, cont1, cont2, cont4);
+                    let is_killer = mv == self.stack[ply].killers[0] || mv == self.stack[ply].killers[1];
 
-                    // Killers have cut off at this ply before; new attacks on more valuable pieces are forcing.
-                    if mv == self.stack[ply].killers[0] || mv == self.stack[ply].killers[1] {
-                        r -= sp.lmr_killer_bonus;
-                    }
-
-                    // A quiet that newly attacks more valuable pieces is more forcing, so reduce it less.
-                    r -= self.pos.new_threats(pt, mv.from(), mv.to()).popcount() as i32 * sp.lmr_threat_bonus;
-
-                    // Frequent cutoffs in earlier moves' child searches make later quiets less promising.
-                    r += sp.lmr_fhc_malus * (self.stack[ply + 1].cutoff_count > sp.lmr_fhc_cutoff) as i32;
-
-                    // The farther we get from the last reduced scout, the less we reduce.
+                    r -= sp.lmr_killer_bonus * i32::from(is_killer);
+                    r -= sp.lmr_threat_bonus * self.pos.new_threats(pt, mv.from(), mv.to()).popcount() as i32;
+                    // Earlier sibling moves saw frequent child cutoffs, so late quiets rarely improve alpha.
+                    r += sp.lmr_fhc_malus * i32::from(self.stack[ply + 1].cutoff_count > sp.lmr_fhc_cutoff);
+                    // Ease reductions the deeper we get past the last reduced scout or null move.
                     r -= sp.lmr_critical_bonus * (ply as i32 - last_critical_ply as i32).min(sp.lmr_critical_cap);
-
-                    // PV and former-PV nodes still contend for the main line, so reduce it less.
-                    r -= sp.lmr_tt_pv_bonus * tt_pv as i32;
-
-                    // Non-improving positions make later quiets less promising, so reduce them more.
-                    r += (!improving as i32) * sp.lmr_non_improving_malus;
-
+                    r -= sp.lmr_tt_pv_bonus * i32::from(tt_pv);
+                    r += sp.lmr_non_improving_malus * i32::from(!improving);
                     if cut_node {
-                        // At a cut node, later moves are less likely to find the cutoff, so reduce them more.
                         r += sp.lmr_cutnode_malus;
-
-                        // A deep TT hit that didn't cut off still argues for a smaller reduction.
-                        r -= sp.lmr_tt_cutnode_bonus * (tt_probe.depth >= depth) as i32;
+                        // A deep TT entry that failed to cut off argues against over-reducing.
+                        r -= sp.lmr_tt_cutnode_bonus * i32::from(tt_data.depth >= depth);
                     }
-
-                    let max_r = (depth - sp.lmr_retained).max(0) * LMR_SCALE;
-                    // History gives promising moves more depth and poor ones less.
-                    (r - hist / sp.lmr_hist_div).clamp(0, max_r) / LMR_SCALE
-                } else {
-                    0
-                };
-
-                let lmr_depth = depth - reduction;
-
-                // .-- SEE Pruning (~20 Elo)
-                // | SEE is reliable for captures, but only a rough guide for quiets,
-                // | whose value may lie in threats and follow-ups elsewhere.
-                if !in_check && !N::PV && res.move_count >= 1 && (mv.is_capture() || lmr_depth <= sp.see_quiet_depth) {
-                    let margin =
-                        if mv.is_capture() { -sp.see_capture_margin * depth } else { -sp.see_quiet_margin * lmr_depth * lmr_depth };
-
-                    if !see_ge(&self.pos, mv, margin, &pins, &searcher.cfg.see_values) {
-                        continue;
-                    }
+                    r -= hist / sp.lmr_hist_div;
                 }
+                let max_r = (depth - sp.lmr_retained).max(0) * LMR_SCALE;
+                r.clamp(0, max_r) / LMR_SCALE
+            } else {
+                0
+            };
 
-                let mut extension = 0i32;
+            let lmr_depth = depth - reduction;
 
-                // .-- Singular Extensions
-                // | A strong TT move may be holding the position together. Search the
-                // | alternatives against a bound below its score; if none reaches it, extend.
-                if !N::PV
-                    && excluded.is_null()
-                    && Some(mv) == tt_probe.mv
-                    && depth >= sp.singext_min_depth
-                    && tt_probe.depth >= depth - sp.singext_tt_depth
-                    && tt_probe.bound != tt::Bound::Upper
-                    && !is_mate(tt_probe.score)
-                {
-                    let sing_beta = (tt_probe.score - depth * sp.singext_margin).max(-MATE_BOUND);
-                    let sing_depth = (depth - 1) / sp.singext_depth_div;
+            // .-- SEE Pruning (~20 Elo)
+            // | SEE is reliable for captures, but only a rough guide for quiets,
+            // | whose value may lie in threats and follow-ups elsewhere.
+            if !in_check && !N::PV && move_count >= 1 && (mv.is_capture() || lmr_depth <= sp.see_quiet_depth) {
+                let margin =
+                    if mv.is_capture() { -sp.see_capture_margin * depth } else { -sp.see_quiet_margin * lmr_depth * lmr_depth };
 
-                    // Verification runs at this ply and overwrites `stack[ply]`.
-                    let saved = self.stack[ply];
+                if !see_ge(&self.pos, mv, margin, &pins, &self.cfg.see_values) {
+                    continue;
+                }
+            }
 
-                    self.stack[ply].excluded = mv;
-                    let sing_score = self.negamax::<NonPvNode>(searcher, sing_depth, sing_beta - 1, sing_beta, ply, ply, cut_node);
-                    self.stack[ply] = saved;
+            let extension = if Some(mv) == tt_move { tt_extension } else { 0 };
+            let nodes_before = self.nodes;
 
-                    let sing_score = sing_score?;
-                    if sing_score < sing_beta {
-                        extension = 1; // ~7 Elo
-                        if sing_score < sing_beta - sp.singext_double_margin {
-                            extension = 2; // ~3 Elo
+            let undo = self.push_move(mv, ply);
+            self.tt.prefetch(self.pos.hash);
+
+            // .-- Gives-Check LMR Adjustment (~4 Elo)
+            // | A checking move forces a reply, so reduce it less.
+            if self.rb_checkers().is_not_empty() {
+                reduction = (reduction - sp.lmr_check_bonus).max(0);
+            }
+
+            move_count += 1;
+
+            if N::ROOT {
+                self.print_currmove(depth, mv, move_count);
+            }
+
+            // Singular extensions can stack across plies, so cap depth to keep LMR lookups in bounds.
+            let mut search_depth = (depth - 1 + extension).min(MAX_DEPTH);
+
+            // .-- Principal Variation Search (~14 Elo)
+            // | Search the first move with the full window; scout later moves at zero width.
+            // | Re-search reduced fail-highs at full depth, and improvements below beta
+            // | with the full window.
+            let score = if move_count == 1 {
+                -self.negamax::<N::Next>(search_depth, -beta, -alpha, ply + 1, last_critical_ply, !N::PV && !cut_node)?
+            } else {
+                // .-- LMR Scout
+                // | Probe at reduced depth with a zero window; re-search at search_depth ± 1 on a fail-high.
+                let scout_cut = reduction > 0 || !cut_node;
+                let reduced_depth = search_depth - reduction;
+                let mut score = -self.negamax::<NonPvNode>(reduced_depth, -alpha - 1, -alpha, ply + 1, ply + 1, scout_cut)?;
+
+                if score > alpha && reduction > 0 {
+                    let do_deeper = score > best_score + sp.lmr_deeper_base + sp.lmr_deeper_depth * search_depth;
+                    let do_shallower = score < best_score + sp.lmr_shallower_base;
+                    search_depth = (search_depth + i32::from(do_deeper) - i32::from(do_shallower)).min(MAX_DEPTH);
+
+                    if search_depth > reduced_depth {
+                        score =
+                            -self.negamax::<NonPvNode>(search_depth, -alpha - 1, -alpha, ply + 1, last_critical_ply, !cut_node)?;
+
+                        // .-- Post-LMR Continuation History (~8 Elo)
+                        // | Reward quiets that still cut at full depth; penalize those that fall back below alpha.
+                        if mv.uses_quiet_history() && (score <= alpha || score >= beta) {
+                            let pt = self.stack[ply].moved_pt;
+                            let bonus = (depth * depth * sp.hist_bonus_mult).min(sp.hist_bonus_cap);
+                            let delta = if score <= alpha { -bonus } else { bonus };
+
+                            self.history.update_conthist(stm, pt, mv.to(), cont1, cont2, cont4, delta);
                         }
-                    } else if sing_score >= beta {
-                        // .-- Multicut (~15 Elo)
-                        // | The search still clears beta without the TT move, so this is a multicut.
-                        // | Mate distances are unreliable with that move excluded, therefore return
-                        // | beta for mates and the score itself otherwise.
-                        return Ok(if is_mate(sing_score) { beta } else { sing_score });
                     }
                 }
 
-                if N::PV && depth == 1 && Some(mv) == tt_probe.mv && is_mate(tt_probe.score) && tt_probe.depth > 0 {
-                    extension = 1;
+                if score > alpha && score < beta {
+                    score = -self.negamax::<N::Next>(search_depth, -beta, -alpha, ply + 1, last_critical_ply, false)?;
                 }
-                self.search_move::<N>(
-                    searcher, mv, depth, &mut res, beta, ply, last_critical_ply, None, reduction, extension, cut_node,
-                )?;
 
-                if likely(res.alpha >= beta) {
+                score
+            };
+
+            self.pop_move(mv, ply, undo);
+
+            if N::ROOT {
+                let rm = &mut self.root_moves[move_count - 1];
+                // Count this move's nodes across aspiration retries for time management.
+                rm.nodes += self.nodes - nodes_before;
+
+                // A fail-low gives only an upper bound, not a useful score for ordering.
+                // Stable sorting keeps these moves in their previous iteration's order.
+                if move_count == 1 || score > alpha {
+                    rm.score = score;
+                    rm.pv.compose(mv, &self.stack[ply + 1].pv);
+                } else {
+                    rm.score = -INF;
+                }
+            }
+
+            if score > best_score {
+                best_score = score;
+                best_move = mv;
+
+                if score > alpha {
+                    alpha = score;
+                    let (current_stack, next_stack) = self.stack.split_at_mut(ply + 1);
+                    current_stack[ply].pv.compose(mv, &next_stack[0].pv);
+                }
+            }
+
+            if likely(alpha >= beta) {
+                if !N::ROOT {
                     self.stack[ply].cutoff_count += 1;
 
                     #[cfg(feature = "mvpstats")]
-                    {
-                        use crate::engine::mvpstats::{CutoffClass, record_cutoff};
-
-                        let kind = if Some(mv) == tt_probe.mv {
-                            CutoffClass::Hash
-                        } else if mv.is_capture() {
-                            CutoffClass::Capture
-                        } else if mv.is_promotion() {
-                            CutoffClass::Promo
-                        } else if mv == self.stack[ply].killers[0] || mv == self.stack[ply].killers[1] {
-                            CutoffClass::Killer
-                        } else {
-                            CutoffClass::Quiet
-                        };
-
-                        record_cutoff(res.move_count as u32, kind);
-                    }
+                    self.record_cutoff_stats(mv, tt_move, ply, move_count);
 
                     // .-- History Gravity Heuristic (~95 Elo)
-                    // | Reward the cutoff move and penalize earlier quiets that failed.
+                    // | Reward the cutoff move and penalize earlier moves that failed.
                     // | Deeper cutoffs get larger bonuses, capped to limit any one update.
-                    let bonus = (depth.pow(2) * sp.hist_bonus_mult).min(sp.hist_bonus_cap);
+                    let bonus = (depth * depth * sp.hist_bonus_mult).min(sp.hist_bonus_cap);
 
                     if mv.uses_quiet_history() {
                         let pt = self.pos.expect_piece_at(mv.from());
-
                         self.history
                             .update_quiet(stm, pt, mv.from(), mv.to(), threats, cont1, cont2, cont4, bonus);
 
@@ -1351,9 +1031,8 @@ impl Worker<'_> {
                         // .-- Quiet Malus (~25 Elo)
                         // | Cutoffs reward one move, so penalize earlier quiets too.
                         // | Otherwise, history only accumulates bonuses.
-                        let quiet_limit = self.stack[ply].quiet_count - appended_quiet as usize;
-                        for i in 0..quiet_limit {
-                            let qm = self.stack[ply].quiet_moves[i];
+                        let quiet_limit = self.stack[ply].quiet_count - usize::from(pushed_quiet);
+                        for &qm in &self.stack[ply].quiet_moves[..quiet_limit] {
                             let q_pt = self.pos.expect_piece_at(qm.from());
                             self.history
                                 .update_quiet(stm, q_pt, qm.from(), qm.to(), threats, cont1, cont2, cont4, -bonus);
@@ -1368,20 +1047,20 @@ impl Worker<'_> {
                         let cm = self.stack[ply].capture_moves[i];
                         self.update_capture_history(cm, -bonus);
                     }
-                    break;
                 }
+                break;
+            }
 
-                if mv.uses_capture_history() && self.stack[ply].capture_count < MAX_TRACKED_CAPTURES {
-                    let count = self.stack[ply].capture_count;
-                    self.stack[ply].capture_moves[count] = mv;
-                    self.stack[ply].capture_count += 1;
-                }
+            if !N::ROOT && mv.uses_capture_history() && self.stack[ply].capture_count < MAX_TRACKED_CAPTURES {
+                let count = self.stack[ply].capture_count;
+                self.stack[ply].capture_moves[count] = mv;
+                self.stack[ply].capture_count += 1;
             }
         }
 
         // No legal moves means mate or stalemate. In singular verification,
         // the TT move is excluded; if it was the only legal move, fail low.
-        if unlikely(res.move_count == 0) {
+        if unlikely(move_count == 0) {
             return if !excluded.is_null() {
                 Ok(alpha)
             } else if in_check {
@@ -1391,14 +1070,12 @@ impl Worker<'_> {
             };
         }
 
-        let bound = tt::Bound::from_score(res.best_eval, alpha_orig, beta);
+        let bound = tt::Bound::from_score(best_score, alpha_orig, beta);
 
         // .-- TT store
         // | Singular verification excludes the TT move, so its bound can't represent the full position.
         if excluded.is_null() {
-            searcher
-                .tt
-                .store(self.pos.hash, ply, depth, res.best_eval, res.best_move, bound, tt_pv, raw_static_eval);
+            self.tt.store(self.pos.hash, ply, depth, best_score, best_move, bound, tt_pv, raw_eval);
         }
 
         // .-- Correction History Update
@@ -1407,24 +1084,340 @@ impl Worker<'_> {
         // | Compare against corrected static eval so tables learn only the remaining residual.
         if !in_check
             && excluded.is_null()
-            && !res.best_move.is_null()
-            && !res.best_move.is_tactical()
-            && res.best_eval.abs() < MATE_BOUND
-            && !((bound == tt::Bound::Lower && res.best_eval <= static_eval)
-                || (bound == tt::Bound::Upper && res.best_eval >= static_eval))
+            && !best_move.is_null()
+            && !best_move.is_tactical()
+            && best_score.abs() < MATE_BOUND
+            && !((bound == tt::Bound::Lower && best_score <= static_eval)
+                || (bound == tt::Bound::Upper && best_score >= static_eval))
         {
-            let diff = res.best_eval - static_eval;
-            let (cont_curr, cont_prev1, cont_prev2, cont_prev3, cont_prev4) = cont_corr_contexts(&self.stack[..], ply);
+            let diff = best_score - static_eval;
+            let (c1, c2, c3, c4, c5) = cont_corr_contexts(&self.stack[..], ply);
             self.history.update_correction(
-                self.pos.stm, self.pos.pawn_key, self.pos.minor_key, self.pos.major_key, self.pos.non_pawn_key, cont_curr,
-                cont_prev1, cont_prev2, cont_prev3, cont_prev4, diff, depth,
+                stm, self.pos.pawn_key, self.pos.minor_key, self.pos.major_key, self.pos.non_pawn_key, c1, c2, c3, c4, c5, diff,
+                depth,
             );
         }
 
-        Ok(res.best_eval)
+        Ok(best_score)
     }
 
-    /// Reads the attacker and victim from the pre-move position, so `mv` must be unmade first.
+    // .-- Quiescence Search (~655 Elo)
+    // | Searches captures and quiet queen promotions beyond the horizon to avoid
+    // | scoring a position mid-tactic. In check, searches every evasion.
+    fn qsearch<N: NodeType>(
+        &mut self,
+        mut alpha: i32,
+        beta: i32,
+        ply: usize,
+        prev_to: Option<Square>,
+        qs_ply: i32,
+    ) -> Result<i32, SearchAborted> {
+        self.stack[ply].pv.len = 0;
+        let sp = &self.cfg.search_params;
+
+        if self.nodes.is_multiple_of(NODE_CHECK_INTERVAL) && self.check_signals() {
+            return Err(SearchAborted);
+        }
+
+        self.nodes += 1;
+
+        if self.is_draw(ply) {
+            return Ok(draw_score(self.nodes));
+        }
+
+        self.sel_depth = self.sel_depth.max(ply as i32);
+
+        if ply >= MAX_PLY {
+            return Ok(self.max_ply_score(ply));
+        }
+
+        let alpha_orig = alpha;
+
+        // .-- QSearch TT Probe (~22 Elo)
+        // | PV nodes must search the line to rebuild the principal variation.
+        let tt_data = self.tt.probe(&self.pos, ply);
+        let tt_cutoff = !N::PV && tt::can_cutoff(tt_data.bound, tt_data.score, alpha, beta);
+
+        #[cfg(feature = "mvpstats")]
+        crate::engine::mvpstats::record_qs_tt(tt_data.bound != tt::Bound::None, tt_cutoff);
+
+        if tt_cutoff {
+            return Ok(tt_data.score);
+        }
+
+        let checkers = self.rb_checkers();
+        let in_check = checkers.is_not_empty();
+        let stm = self.pos.stm;
+        let opp = stm.opposite();
+
+        // .-- QSearch Evaluations & Evasions
+        // | In check there is no stand-pat; the picker must generate every legal evasion.
+        let (raw_eval, mut best_score) = if in_check {
+            (tt::SCORE_NONE, -INF)
+        } else {
+            let raw_eval = if tt_data.eval != tt::SCORE_NONE {
+                tt_data.eval
+            } else {
+                let phase = extract_phase(&self.accumulator);
+                let lazy = self.corrected_eval(evaluate_psqt(&self.pos, &self.accumulator, phase), ply);
+                let lazy_floor = lazy - lazy_eval_margin(&self.pos, phase, sp); // ~1 Elo
+                if lazy_floor >= beta {
+                    #[cfg(feature = "mvpstats")]
+                    crate::engine::mvpstats::record_qs_standpat();
+                    return Ok(lerp(lazy, beta, sp.qs_lazy_blend));
+                }
+                self.evaluate()
+            };
+
+            let eval = self.corrected_eval(raw_eval, ply);
+            let stand_pat = if is_mate(tt_data.score) { eval } else { tt::clamp_to_bound(tt_data.bound, tt_data.score, eval) };
+            if stand_pat >= beta {
+                #[cfg(feature = "mvpstats")]
+                crate::engine::mvpstats::record_qs_standpat();
+                return Ok(lerp(stand_pat, beta, sp.qs_standpat_blend));
+            }
+
+            alpha = alpha.max(stand_pat);
+
+            // .-- Delta Pruning (~20 Elo)
+            // | If even the most valuable capture plus a margin can't bridge the gap to alpha, prune.
+            let best_capturable = [PieceType::Queen, PieceType::Rook, PieceType::Bishop, PieceType::Knight, PieceType::Pawn]
+                .into_iter()
+                .find(|&pt| self.pos.pieces(pt, opp).is_not_empty())
+                .map_or(0, |pt| self.cfg.mvvlva_victim[pt]);
+
+            if stand_pat + best_capturable + sp.delta_margin < alpha {
+                return Ok(alpha);
+            }
+            (raw_eval, stand_pat)
+        };
+
+        let mut move_count = 0;
+        let mut best_move = Move::null();
+
+        let pins = Pins::new(&self.pos);
+        let ksq = pins.king(stm);
+        let pinned = pins.pinned(stm);
+
+        // .-- Quiescence TT Move (~9 Elo)
+        let mut picker = MovePicker::new_qsearch(tt_data.mv, self.cfg, pins, in_check);
+        let recapture_sq = if !in_check && qs_ply >= sp.qs_recapture_ply { prev_to } else { None };
+
+        self.rb_snapshot(ply);
+
+        while let Some(mv) = picker.next(&self.pos, self.rb_rows(), self.history) {
+            if !is_legal(&self.pos, mv, ksq, pinned, checkers, opp) {
+                continue;
+            }
+
+            // .-- Recapture-only Deep QS (~1 Elo)
+            // | Past qs_recapture_ply, captures must continue the exchange on the
+            // | square the opponent just moved to. Off-square captures cause mutual-
+            // | attack soup (e.g. 30-bishop positions); forcing tactics this deep
+            // | are recapture chains.
+            if recapture_sq.is_some_and(|sq| mv.to() != sq) {
+                continue;
+            }
+
+            // .-- QSearch SEE Pruning (~65 Elo)
+            // | Prune moves whose destination-square exchange loses too much material.
+            // | In check, even a losing capture may be the only legal evasion.
+            if !in_check && !see_ge(&self.pos, mv, sp.qs_see_margin, &pins, &self.cfg.see_values) {
+                continue;
+            }
+
+            let undo = self.push_move(mv, ply);
+            move_count += 1;
+
+            let score = -self.qsearch::<N>(-beta, -alpha, ply + 1, Some(mv.to()), qs_ply + 1)?;
+
+            self.pop_move(mv, ply, undo);
+
+            if score > best_score {
+                best_score = score;
+                best_move = mv;
+
+                if score > alpha {
+                    // Keep the PV going through qsearch instead of stopping at the search horizon.
+                    let (current_stack, next_stack) = self.stack.split_at_mut(ply + 1);
+                    current_stack[ply].pv.compose(mv, &next_stack[0].pv);
+
+                    if score >= beta {
+                        #[cfg(feature = "mvpstats")]
+                        crate::engine::mvpstats::record_qs_move();
+                        break;
+                    }
+
+                    alpha = score;
+                }
+            }
+        }
+
+        if in_check && move_count == 0 {
+            return Ok(mated_in(ply));
+        }
+
+        // .-- QSearch TT Store
+        let bound = tt::Bound::from_score(best_score, alpha_orig, beta);
+        self.tt
+            .store_qs(self.pos.hash, ply, best_score, best_move, bound, N::PV || tt_data.pv, raw_eval);
+
+        Ok(best_score)
+    }
+
+    #[inline]
+    fn evaluate(&mut self) -> i32 {
+        let phase = extract_phase(&self.accumulator);
+        let pawn = self.pawn_cache.probe(&self.pos);
+        let features = SharedFeatures::with_pawn(&self.pos, &pawn, self.rb_store());
+        evaluate_generic::<i32>(&self.pos, &self.accumulator, phase, &self.eval_params, &features)
+    }
+
+    #[inline]
+    fn corrected_eval(&self, raw_eval: i32, ply: usize) -> i32 {
+        #[cfg(feature = "nocorr")]
+        let eval = {
+            let _ = ply;
+            raw_eval
+        };
+        #[cfg(not(feature = "nocorr"))]
+        let eval = {
+            let (c1, c2, c3, c4, c5) = cont_corr_contexts(&self.stack[..], ply);
+            let correction = self.history.correction(
+                self.pos.stm, self.pos.pawn_key, self.pos.minor_key, self.pos.major_key, self.pos.non_pawn_key, c1, c2, c3, c4, c5,
+            ) / CORRECTION_SCALE;
+            raw_eval + correction
+        };
+
+        eval.clamp(-(MATE_BOUND - 1), MATE_BOUND - 1)
+    }
+
+    // At MAX_PLY, checked positions score as draws because there is no room to search an evasion.
+    fn max_ply_score(&mut self, ply: usize) -> i32 {
+        if self.rb_checkers().is_not_empty() {
+            return draw_score(self.nodes);
+        }
+        let raw_eval = self.evaluate();
+        self.corrected_eval(raw_eval, ply)
+    }
+
+    #[inline(always)]
+    fn push_move(&mut self, mv: Move, ply: usize) -> MoveUndo {
+        self.stack[ply].moved_pt = self.pos.expect_piece_at(mv.from());
+        self.stack[ply].moved_to = mv.to();
+        let acc = self.accumulator;
+        let state = self.pos.make_move(mv, &mut self.accumulator);
+        self.rb_update(mv);
+        self.zobrist_trail.push(self.pos.hash);
+        MoveUndo { state, acc }
+    }
+
+    #[inline(always)]
+    fn pop_move(&mut self, mv: Move, ply: usize, undo: MoveUndo) {
+        self.zobrist_trail.pop();
+        self.pos.unmake_move(mv, &undo.state);
+        self.rb_restore(mv, ply);
+        self.accumulator = undo.acc;
+    }
+
+    #[inline]
+    fn is_draw(&self, ply: usize) -> bool {
+        (self.pos.is_fifty_move_draw() && (self.rb_checkers().is_empty() || !gen_legal_moves(&self.pos).is_empty()))
+            || self.pos.is_draw_by_material()
+            || (ply > 0 && is_repetition(self.pos.hash, self.pos.halfmove_clock, &self.zobrist_trail))
+    }
+
+    #[inline]
+    fn check_signals(&mut self) -> bool {
+        self.cfg.node_slots[self.cfg.thread_id].store(self.nodes, Ordering::Relaxed);
+
+        if self.cfg.stop.load(Ordering::Relaxed)
+            || self.tm.is_hard_limit_reached()
+            || (self.cfg.limits.nodes > 0 && self.node_count() >= self.cfg.limits.nodes)
+        {
+            self.cfg.stop.store(true, Ordering::Relaxed);
+            // Signal the pool to stop, but finish depth 1 so bestmove comes from search.
+            return self.iter_depth > 1;
+        }
+
+        if self.cfg.display.go_pretty {
+            let now_ms = self.tm.elapsed().as_millis();
+            if now_ms - self.last_print > PRINT_UPDATE_MS {
+                self.last_print = now_ms;
+                self.print_realtime();
+            }
+        }
+
+        false
+    }
+
+    // Each thread updates its slot every NODE_CHECK_INTERVAL nodes.
+    #[inline(always)]
+    fn node_count(&self) -> u64 { self.cfg.node_slots.iter().map(|s| s.load(Ordering::Relaxed)).sum() }
+
+    #[cold]
+    fn search_info_data<'a>(&'a self, depth: i32, score: i32, pv: &'a PvLine, bound: tui::ScoreBound) -> tui::SearchInfoData<'a> {
+        let ms = self.tm.elapsed().as_millis().max(1);
+        let total = self.node_count();
+        let nps = (u128::from(total) * 1000) / ms;
+        tui::SearchInfoData {
+            bound,
+            depth,
+            score,
+            pv,
+            sel_depth: self.sel_depth,
+            nodes: total,
+            nps: u64::try_from(nps).unwrap_or(u64::MAX),
+            time_ms: ms,
+            hashfull: self.tt.hashfull(),
+            history: &self.pv_history,
+            board: &self.root_pos,
+            display: &self.cfg.display,
+        }
+    }
+
+    #[cold]
+    fn print_info(&self, depth: i32, score: i32, pv: &PvLine) {
+        if self.cfg.limits.silent || !self.cfg.display.post {
+            return;
+        }
+        let data = self.search_info_data(depth, score, pv, tui::ScoreBound::Exact);
+        tui::print_line(self.cfg.limits.protocol, &data);
+    }
+
+    #[cold]
+    fn print_bound(&self, depth: i32, score: i32, bound: tui::ScoreBound) {
+        if self.cfg.limits.silent || !self.cfg.display.post || is_mate(score) || self.root_moves[0].pv.len == 0 {
+            return;
+        }
+        let data = self.search_info_data(depth, score, &self.root_moves[0].pv, bound);
+        tui::print_line(self.cfg.limits.protocol, &data);
+    }
+
+    #[cold]
+    #[inline]
+    fn print_currmove(&self, depth: i32, mv: Move, move_number: usize) {
+        if self.cfg.limits.silent
+            || self.cfg.display.go_pretty
+            || self.cfg.limits.protocol != Protocol::Uci
+            || !self.cfg.display.show_currmove
+            || self.nodes < CURRMOVE_NODE_THRESHOLD
+        {
+            return;
+        }
+        tui::print_currmove(depth, mv, move_number, self.root_pos.frc_notation);
+    }
+
+    #[cold]
+    fn print_realtime(&self) {
+        if self.cfg.limits.silent || self.prev_pv.len == 0 {
+            return;
+        }
+        let data = self.search_info_data(self.iter_depth, self.prev_score, &self.prev_pv, tui::ScoreBound::Exact);
+        tui::print_pretty_search_info(&data);
+    }
+
+    // Reads the attacker and victim from the pre-move position, so mv must be unmade first.
     #[inline(always)]
     fn update_capture_history(&mut self, mv: Move, bonus: i32) {
         let attacker = self.pos.expect_piece_at(mv.from());
@@ -1432,7 +1425,25 @@ impl Worker<'_> {
             .update_capture(self.pos.stm, attacker, mv.to(), self.pos.captured_piece(mv), bonus);
     }
 
-    /// One snapshot serves every sibling move at this ply.
+    #[cfg(feature = "mvpstats")]
+    fn record_cutoff_stats(&self, mv: Move, tt_move: Option<Move>, ply: usize, move_count: usize) {
+        use crate::engine::mvpstats::{CutoffClass, record_cutoff};
+
+        let kind = if Some(mv) == tt_move {
+            CutoffClass::Hash
+        } else if mv.is_capture() {
+            CutoffClass::Capture
+        } else if mv.is_promotion() {
+            CutoffClass::Promo
+        } else if mv == self.stack[ply].killers[0] || mv == self.stack[ply].killers[1] {
+            CutoffClass::Killer
+        } else {
+            CutoffClass::Quiet
+        };
+        record_cutoff(move_count as u32, kind);
+    }
+
+    // One snapshot serves every sibling move at this ply.
     #[inline(always)]
     fn rb_snapshot(&mut self, ply: usize) {
         #[cfg(not(feature = "nostore"))]
@@ -1449,7 +1460,6 @@ impl Worker<'_> {
     #[inline(always)]
     fn rb_store(&self) -> Option<&RowBoard> { None }
 
-    /// Updates the RowBoard to match the post-move position.
     #[inline(always)]
     fn rb_update(&mut self, mv: Move) {
         #[cfg(not(feature = "nostore"))]
@@ -1502,404 +1512,153 @@ impl Worker<'_> {
             self.pos.attacked_squares(color)
         }
     }
+}
 
-    /// `mv` must be legal. Root moves come from `gen_legal_moves`;
-    /// interior moves pass `is_legal` before reaching this function.
-    fn search_move<N: NodeType>(
-        &mut self,
-        searcher: &mut Searcher,
-        mv: Move,
-        depth: i32,
-        res: &mut MoveResult,
-        beta: i32,
-        ply: usize,
-        last_critical_ply: usize,
-        root_idx: Option<usize>,
-        mut reduction: i32,
-        extension: i32,
-        cut_node: bool,
-    ) -> Result<(), SearchAborted> {
-        let sp = &searcher.cfg.search_params;
-        let undo = self.push_move(&mut searcher.zobrist_trail, mv, ply);
-        searcher.tt.prefetch(self.pos.hash);
+#[derive(Clone, Copy)]
+struct Stack {
+    pv:            PvLine,
+    quiet_moves:   [Move; MAX_TRACKED_QUIETS],
+    quiet_count:   usize,
+    capture_moves: [Move; MAX_TRACKED_CAPTURES],
+    capture_count: usize,
+    killers:       [Move; 2],
+    moved_pt:      PieceType,
+    moved_to:      Square,
+    static_eval:   i32,
+    is_null:       bool,
+    // Cutoffs at this ply since the grandparent was entered, used by the parent's LMR.
+    cutoff_count:  i32,
+    // TT move excluded during singular verification.
+    excluded:      Move,
+}
 
-        // .-- Gives-Check LMR Adjustment (~4 Elo)
-        // | A checking move forces a reply, so reduce it less.
-        if self.rb_checkers().is_not_empty() {
-            reduction = (reduction - sp.lmr_check_bonus).max(0);
+impl Default for Stack {
+    fn default() -> Self {
+        Self {
+            pv:            PvLine::new(),
+            quiet_moves:   [Move::null(); MAX_TRACKED_QUIETS],
+            quiet_count:   0,
+            capture_moves: [Move::null(); MAX_TRACKED_CAPTURES],
+            capture_count: 0,
+            killers:       [Move::null(); 2],
+            moved_pt:      PieceType::None,
+            moved_to:      Square(0),
+            static_eval:   tt::SCORE_NONE,
+            is_null:       false,
+            cutoff_count:  0,
+            excluded:      Move::null(),
         }
+    }
+}
 
-        res.move_count += 1;
+trait NodeType {
+    const PV: bool;
+    const ROOT: bool;
+    type Next: NodeType;
+}
 
-        if N::ROOT {
-            searcher.print_currmove(depth, mv, res.move_count);
-        }
+struct RootNode;
+struct PvNode;
+struct NonPvNode;
 
-        let eval = self.pvs::<N>(
-            searcher,
-            depth,
-            res.alpha,
-            beta,
-            res.best_eval,
-            ply,
-            last_critical_ply,
-            res.move_count == 1,
-            reduction,
-            extension,
-            mv,
-            cut_node,
-        );
+impl NodeType for RootNode {
+    const PV: bool = true;
+    const ROOT: bool = true;
+    type Next = PvNode;
+}
 
-        self.pop_move(&mut searcher.zobrist_trail, mv, ply, undo);
+impl NodeType for PvNode {
+    const PV: bool = true;
+    const ROOT: bool = false;
+    type Next = PvNode;
+}
 
-        let eval = eval?;
+impl NodeType for NonPvNode {
+    const PV: bool = false;
+    const ROOT: bool = false;
+    type Next = NonPvNode;
+}
 
-        if N::ROOT
-            && let Some(i) = root_idx
-        {
-            // A fail-low gives only an upper bound, not a useful score for ordering.
-            // Stable sorting keeps these moves in their previous iteration's order.
-            if res.move_count == 1 || eval > res.alpha {
-                searcher.root_moves[i].score = eval;
-                searcher.root_moves[i].pv.compose(mv, &self.stack[ply + 1].pv);
-            } else {
-                searcher.root_moves[i].score = -INF;
-            }
-        }
+struct RootMove {
+    mv:    Move,
+    score: i32,
+    pv:    Box<PvLine>,
+    // Cumulative nodes searched under this move across iterations.
+    nodes: u64,
+}
 
-        if eval > res.best_eval {
-            res.best_eval = eval;
-            res.best_move = mv;
+impl RootMove {
+    fn new(mv: Move) -> Self { Self { mv, score: -INF, pv: Box::new(PvLine::new()), nodes: 0 } }
+}
 
-            if eval > res.alpha {
-                res.alpha = eval;
-                let (current_stack, next_stack) = self.stack.split_at_mut(ply + 1);
-                current_stack[ply].pv.compose(mv, &next_stack[0].pv);
-            }
-        }
-        Ok(())
+struct MoveUndo {
+    state: StateInfo,
+    acc:   I16x8,
+}
+
+// Time, the node limit or a stop command cut the search short.
+// Propagates via ? without unmaking, so iterative_deepening must stop on Err.
+#[derive(Debug)]
+struct SearchAborted;
+
+// Builds the array through a Vec to avoid a stack-sized temporary.
+fn boxed_array<T: Clone, const N: usize>(value: T) -> Box<[T; N]> {
+    vec![value; N].into_boxed_slice().try_into().unwrap_or_else(|_| unreachable!())
+}
+
+fn lerp(from: i32, to: i32, pct: i32) -> i32 { (from * (100 - pct) + to * pct) / 100 }
+
+// A second occurrence ends search cycles without waiting for threefold.
+fn is_repetition(key: u64, halfmove_clock: u8, trail: &[u64]) -> bool {
+    if trail.len() < 2 {
+        return false;
     }
 
-    //  .-- Principal Variation Search (~14 Elo)
-    /// | Search the first move with the full window; scout later moves at zero width.
-    /// | Re-search reduced fail-highs at full depth, and improvements below beta
-    /// | with the full window.
-    #[inline]
-    fn pvs<N: NodeType>(
-        &mut self,
-        searcher: &mut Searcher,
-        depth: i32,
-        alpha: i32,
-        beta: i32,
-        best_eval: i32,
-        ply: usize,
-        last_critical_ply: usize,
-        is_first: bool,
-        reduction: i32,
-        extension: i32,
-        mv: Move,
-        cut_node: bool,
-    ) -> Result<i32, SearchAborted> {
-        let sp = &searcher.cfg.search_params;
+    let window = halfmove_clock as usize;
+    let start = trail.len().saturating_sub(window + 1);
+    let end = trail.len() - 2;
 
-        // Singular extensions can stack across plies, so cap depth to keep LMR lookups in bounds.
-        let mut search_depth = (depth - 1 + extension).min(MAX_DEPTH);
-
-        if is_first {
-            return Ok(-self.negamax::<N::Next>(
-                searcher,
-                search_depth,
-                -beta,
-                -alpha,
-                ply + 1,
-                last_critical_ply,
-                !N::PV && !cut_node,
-            )?);
-        }
-
-        let scout_cut = reduction > 0 || !cut_node;
-
-        // .-- LMR Scout
-        // | Scout later moves at zero width, reducing late quiets when possible.
-        // | A reduced scout that beats alpha gets a full-depth re-search.
-        let reduced_depth = search_depth - reduction;
-        let mut score = -self.negamax::<NonPvNode>(searcher, reduced_depth, -alpha - 1, -alpha, ply + 1, ply + 1, scout_cut)?;
-
-        if score > alpha && reduction > 0 {
-            // A reduced scout that jumps well past the best score so far gets an extra ply on the re-search.
-            let do_deeper = score > best_eval + sp.lmr_deeper_base + sp.lmr_deeper_depth * search_depth;
-            // A small improvement over the best score drops a ply instead.
-            let do_shallower = score < best_eval + sp.lmr_shallower_base;
-            search_depth = (search_depth + i32::from(do_deeper) - i32::from(do_shallower)).min(MAX_DEPTH);
-
-            if search_depth > reduced_depth {
-                score = -self.negamax::<NonPvNode>(
-                    searcher,
-                    search_depth,
-                    -alpha - 1,
-                    -alpha,
-                    ply + 1,
-                    last_critical_ply,
-                    !cut_node,
-                )?;
-
-                // .-- Post-LMR Continuation History (~8 Elo)
-                // | Reward quiets that still cut at full depth; penalize those that fall back below alpha.
-                if mv.uses_quiet_history() && (score <= alpha || score >= beta) {
-                    let stm = self.pos.stm.opposite();
-                    let pt = self.stack[ply].moved_pt;
-                    let to = self.stack[ply].moved_to;
-                    let (cont1, cont2, cont4) = cont_contexts(&self.stack[..], ply);
-                    let bonus = (depth.pow(2) * sp.hist_bonus_mult).min(sp.hist_bonus_cap);
-                    let signed = if score <= alpha { -bonus } else { bonus };
-
-                    self.history.update_conthist(stm, pt, to, cont1, cont2, cont4, signed);
-                }
-            }
-        }
-
-        if score > alpha && score < beta {
-            // An improvement below beta needs a full-window search to build the PV.
-            score = -self.negamax::<N::Next>(searcher, search_depth, -beta, -alpha, ply + 1, last_critical_ply, false)?;
-        }
-
-        Ok(score)
+    if start > end {
+        return false;
     }
 
-    //  .-- Quiescence Search (~655 Elo)
-    /// | Searches captures and quiet queen promotions beyond the horizon to avoid
-    /// | scoring a position mid-tactic. In check, searches every evasion.
-    fn qsearch<N: NodeType>(
-        &mut self,
-        searcher: &mut Searcher,
-        mut alpha: i32,
-        beta: i32,
-        ply: usize,
-        prev_to: Option<Square>,
-        qs_ply: i32,
-    ) -> Result<i32, SearchAborted> {
-        self.stack[ply].pv.len = 0;
-        let sp = &searcher.cfg.search_params;
+    let needle = U64x4::splat(key);
+    let slice = &trail[start..=end];
+    let chunks = slice.rchunks_exact(4);
+    let remainder = chunks.remainder();
 
-        if searcher.nodes.is_multiple_of(NODE_CHECK_INTERVAL) && searcher.check_signals() {
-            return Err(SearchAborted);
+    // Side to move is hashed, so scanning every ply still finds only same-side repetitions.
+    for chunk in chunks {
+        // SAFETY: Each chunk is four u64s (32 bytes); load permits unaligned reads.
+        let vec = unsafe { U64x4::load(chunk.as_ptr()) };
+        if vec.cmp_eq(needle).any() {
+            return true;
         }
-
-        searcher.nodes += 1;
-
-        if self.is_draw(ply, &searcher.zobrist_trail) {
-            return Ok(draw_score(searcher.nodes));
-        }
-
-        if ply as i32 > searcher.sel_depth {
-            searcher.sel_depth = ply as i32;
-        }
-
-        if ply >= MAX_PLY {
-            return Ok(self.max_ply_score(searcher.nodes, ply));
-        }
-
-        let alpha_orig = alpha;
-
-        // .-- QSearch TT Probe (~22 Elo)
-        // | PV nodes must search the line to rebuild the principal variation.
-        let qs_tt = searcher.tt.probe(&self.pos, ply);
-
-        #[cfg(feature = "mvpstats")]
-        {
-            let qs_tt_cutoff = !N::PV && tt::can_cutoff(qs_tt.bound, qs_tt.score, alpha, beta);
-            crate::engine::mvpstats::record_qs_tt(qs_tt.bound != tt::Bound::None, qs_tt_cutoff);
-        }
-
-        if !N::PV && tt::can_cutoff(qs_tt.bound, qs_tt.score, alpha, beta) {
-            return Ok(qs_tt.score);
-        }
-
-        let checkers = self.rb_checkers();
-        let in_check = checkers.is_not_empty();
-        let stm = self.pos.stm;
-        let opp = stm.opposite();
-
-        // .-- QSearch Evaluations & Evasions
-        // | In check there is no stand-pat; the picker must generate every legal evasion.
-        let raw_eval = if in_check {
-            tt::SCORE_NONE
-        } else if qs_tt.eval != tt::SCORE_NONE {
-            qs_tt.eval
-        } else {
-            let phase = extract_phase(&self.accumulator);
-            let lazy = self.corrected_eval(evaluate_psqt(&self.pos, &self.accumulator, phase), ply);
-            let lazy_floor = lazy - lazy_eval_margin(&self.pos, phase, sp); // ~1 Elo
-            if lazy_floor >= beta {
-                #[cfg(feature = "mvpstats")]
-                crate::engine::mvpstats::record_qs_standpat();
-                return Ok(lerp(lazy, beta, sp.qs_lazy_blend));
-            }
-            self.evaluate()
-        };
-
-        let mut best_eval = if in_check {
-            -INF
-        } else {
-            let eval = self.corrected_eval(raw_eval, ply);
-            let stand_pat = if is_mate(qs_tt.score) { eval } else { tt::clamp_to_bound(qs_tt.bound, qs_tt.score, eval) };
-            if stand_pat >= beta {
-                #[cfg(feature = "mvpstats")]
-                crate::engine::mvpstats::record_qs_standpat();
-                return Ok(lerp(stand_pat, beta, sp.qs_standpat_blend));
-            }
-
-            alpha = alpha.max(stand_pat);
-
-            // .-- Delta Pruning (~20 Elo)
-            // | If even the most valuable capture plus a margin can't bridge the gap to alpha, prune.
-            let best_capturable = [PieceType::Queen, PieceType::Rook, PieceType::Bishop, PieceType::Knight, PieceType::Pawn]
-                .into_iter()
-                .find(|&pt| self.pos.pieces(pt, opp).is_not_empty())
-                .map_or(0, |pt| searcher.cfg.mvvlva_victim[pt]);
-
-            if stand_pat + best_capturable + sp.delta_margin < alpha {
-                return Ok(alpha);
-            }
-            stand_pat
-        };
-
-        let mut moves_made = 0;
-        let mut best_move = Move::null();
-
-        let pins = Pins::new(&self.pos);
-        let ksq = pins.king(stm);
-        let pinned = pins.pinned(stm);
-
-        // .-- Quiescence TT Move (~9 Elo)
-        let mut picker = MovePicker::new_qsearch(qs_tt.mv, searcher.cfg, pins, in_check);
-
-        let recapture_only = !in_check && qs_ply >= sp.qs_recapture_ply;
-
-        self.rb_snapshot(ply);
-
-        while let Some(mv) = picker.next(&self.pos, self.rb_rows(), self.history) {
-            if !is_legal(&self.pos, mv, ksq, pinned, checkers, opp) {
-                continue;
-            }
-
-            // .-- Recapture-only Deep QS (~1 Elo)
-            // | Past qs_recapture_ply, captures must continue the exchange on the
-            // | square the opponent just moved to. Off-square captures cause mutual-
-            // | attack soup (e.g. 30-bishop positions); forcing tactics this deep
-            // | are recapture chains.
-            if recapture_only
-                && let Some(prev) = prev_to
-                && mv.to() != prev
-            {
-                continue;
-            }
-
-            // .-- QSearch SEE Pruning (~65 Elo)
-            // | Prune moves whose destination-square exchange loses too much material.
-            // | In check, even a losing capture may be the only legal evasion.
-            if !in_check && !see_ge(&self.pos, mv, sp.qs_see_margin, &pins, &searcher.cfg.see_values) {
-                continue;
-            }
-
-            let undo = self.push_move(&mut searcher.zobrist_trail, mv, ply);
-            moves_made += 1;
-
-            let score = self.qsearch::<N>(searcher, -beta, -alpha, ply + 1, Some(mv.to()), qs_ply + 1);
-
-            self.pop_move(&mut searcher.zobrist_trail, mv, ply, undo);
-
-            let score = -score?;
-            if score > best_eval {
-                best_eval = score;
-                best_move = mv;
-
-                if score > alpha {
-                    // Keep the PV going through qsearch instead of stopping at the search horizon.
-                    let (current_stack, next_stack) = self.stack.split_at_mut(ply + 1);
-                    current_stack[ply].pv.compose(mv, &next_stack[0].pv);
-
-                    if score >= beta {
-                        #[cfg(feature = "mvpstats")]
-                        crate::engine::mvpstats::record_qs_move();
-                        break;
-                    }
-
-                    alpha = score;
-                }
-            }
-        }
-
-        if in_check && moves_made == 0 {
-            return Ok(mated_in(ply));
-        }
-
-        // .-- QSearch TT Store
-        let bound = tt::Bound::from_score(best_eval, alpha_orig, beta);
-        searcher
-            .tt
-            .store_qs(self.pos.hash, ply, best_eval, best_move, bound, N::PV || qs_tt.pv, raw_eval);
-
-        Ok(best_eval)
     }
 
-    #[inline(always)]
-    fn push_move(&mut self, trail: &mut Vec<u64>, mv: Move, ply: usize) -> MoveUndo {
-        self.stack[ply].moved_pt = self.pos.expect_piece_at(mv.from());
-        self.stack[ply].moved_to = mv.to();
-        let acc = self.accumulator;
-        let state = self.pos.make_move(mv, &mut self.accumulator);
-        self.rb_update(mv);
-        trail.push(self.pos.hash);
-        MoveUndo { state, acc }
+    remainder.contains(&key)
+}
+
+fn cont_at(stack: &[Stack], ply: usize, back: usize) -> ContContext {
+    if ply >= back {
+        ContContext { pt: stack[ply - back].moved_pt, to: stack[ply - back].moved_to }
+    } else {
+        ContContext::default()
     }
+}
 
-    #[inline(always)]
-    fn pop_move(&mut self, trail: &mut Vec<u64>, mv: Move, ply: usize, undo: MoveUndo) {
-        trail.pop();
-        self.pos.unmake_move(mv, &undo.state);
-        self.rb_restore(mv, ply);
-        self.accumulator = undo.acc;
-    }
+fn cont_contexts(stack: &[Stack], ply: usize) -> (ContContext, ContContext, ContContext) {
+    (cont_at(stack, ply, 1), cont_at(stack, ply, 2), cont_at(stack, ply, 4))
+}
 
-    #[inline]
-    fn is_draw(&self, ply: usize, trail: &[u64]) -> bool {
-        (self.pos.is_fifty_move_draw() && (self.rb_checkers().is_empty() || !gen_legal_moves(&self.pos).is_empty()))
-            || self.pos.is_draw_by_material()
-            || (ply > 0 && self.is_repetition(self.pos.hash, trail))
-    }
-
-    /// A second occurrence ends search cycles without waiting for threefold.
-    #[inline]
-    fn is_repetition(&self, key: u64, trail: &[u64]) -> bool {
-        if trail.len() < 2 {
-            return false;
-        }
-
-        let window = self.pos.halfmove_clock as usize;
-        let start = trail.len().saturating_sub(window + 1);
-        let end = trail.len() - 2;
-
-        if start > end {
-            return false;
-        }
-
-        let needle = U64x4::splat(key);
-        let slice = &trail[start..=end];
-        let chunks = slice.rchunks_exact(4);
-        let remainder = chunks.remainder();
-
-        // Side to move is hashed, so scanning every ply still finds only same-side repetitions.
-        for chunk in chunks {
-            // SAFETY: Each chunk is four u64s (32 bytes); load permits unaligned reads.
-            let vec = unsafe { U64x4::load(chunk.as_ptr()) };
-            if vec.cmp_eq(needle).any() {
-                return true;
-            }
-        }
-
-        remainder.contains(&key)
-    }
+fn cont_corr_contexts(stack: &[Stack], ply: usize) -> (ContContext, ContContext, ContContext, ContContext, ContContext) {
+    (
+        cont_at(stack, ply, 1),
+        cont_at(stack, ply, 2),
+        cont_at(stack, ply, 3),
+        cont_at(stack, ply, 4),
+        cont_at(stack, ply, 5),
+    )
 }
 
 #[cfg(test)]
@@ -1943,8 +1702,8 @@ mod tests {
             let board = Position::from_fen(fen);
             for _ in 0..2 {
                 tt.begin_search();
-                let mut s = Searcher::new(&cfg, &board, &[board.hash], tt.clone());
-                s.iterative_deepening(&mut history);
+                let mut s = Searcher::new(&cfg, &board, &[board.hash], &tt, &mut history);
+                s.iterative_deepening();
                 let best = s.best_move();
                 out.push(SearchOutcome { nodes: s.nodes, score: best.map(|_| s.prev_score), best_move: best });
             }
@@ -2013,11 +1772,12 @@ mod tests {
     fn the_game_ply_tracks_the_position_not_the_move_list() {
         let limits = Limits { wtime: 60_000, btime: 60_000, silent: true, protocol: Protocol::Uci, ..Default::default() };
         let cfg = SearchConfig::new(limits, Instant::now(), Arc::new(AtomicBool::new(false)), 0, SearchParams::default());
-        let tt = Arc::new(TranspositionTable::new(1, 1));
+        let tt = TranspositionTable::new(1, 1);
+        let mut history = History::new();
         let opening = Position::from_fen(STARTPOS);
         let late = Position::from_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 60");
-        let early_hard = Searcher::new(&cfg, &opening, &[opening.hash], tt.clone()).tm.hard_limit();
-        let late_hard = Searcher::new(&cfg, &late, &[late.hash], tt).tm.hard_limit();
+        let early_hard = Searcher::new(&cfg, &opening, &[opening.hash], &tt, &mut history).tm.hard_limit();
+        let late_hard = Searcher::new(&cfg, &late, &[late.hash], &tt, &mut history).tm.hard_limit();
         assert!(late_hard > early_hard, "the ramp did not open: {early_hard:?} to {late_hard:?}");
     }
 
@@ -2026,8 +1786,10 @@ mod tests {
         let board = Position::from_fen(STARTPOS);
         let limits = Limits { depth: 32, silent: true, protocol: Protocol::Uci, ..Default::default() };
         let cfg = SearchConfig::new(limits, Instant::now(), Arc::new(AtomicBool::new(true)), 0, SearchParams::default());
-        let mut searcher = Searcher::new(&cfg, &board, &[board.hash], Arc::new(TranspositionTable::new(16, 1)));
-        searcher.iterative_deepening(&mut History::new());
+        let tt = TranspositionTable::new(16, 1);
+        let mut history = History::new();
+        let mut searcher = Searcher::new(&cfg, &board, &[board.hash], &tt, &mut history);
+        searcher.iterative_deepening();
         assert!(searcher.prev_pv.len > 0, "the first iteration was abandoned");
         assert_eq!(searcher.best_move(), searcher.prev_pv.get(0), "the move played is not the one searched");
     }
@@ -2036,7 +1798,8 @@ mod tests {
     fn trail_reaches_the_last_irreversible_move() {
         let limits = Limits { depth: 32, silent: true, protocol: Protocol::Uci, ..Default::default() };
         let cfg = SearchConfig::new(limits, Instant::now(), Arc::new(AtomicBool::new(false)), 0, SearchParams::default());
-        let tt = Arc::new(TranspositionTable::new(1, 1));
+        let tt = TranspositionTable::new(1, 1);
+        let mut search_history = History::new();
 
         let mut board = Position::from_fen(STARTPOS);
         let mut acc = board.psqt_accumulator();
@@ -2052,23 +1815,11 @@ mod tests {
         }
 
         let after_e5 = history[2];
-        let searcher = Searcher::new(&cfg, &board, &history, tt);
+        let searcher = Searcher::new(&cfg, &board, &history, &tt, &mut search_history);
         assert_eq!(&searcher.zobrist_trail, &history[2..], "trail does not hold the positions since 1...e5");
-
-        let mut board_history = History::new();
-        let worker = Worker {
-            pos: searcher.root_pos,
-            accumulator: searcher.root_pos.psqt_accumulator(),
-            stack: boxed_array(Stack::default()),
-            #[cfg(not(feature = "nostore"))]
-            rowboard: RowBoard::from_position(&searcher.root_pos),
-            #[cfg(not(feature = "nostore"))]
-            rb_snapshots: boxed_array(RbSnapshot::default()),
-            history: &mut board_history,
-            pawn_cache: PawnCache::new(),
-            eval_params: EvalParams::<i32>::from_const(),
-            is_nmp_verif: false,
-        };
-        assert!(worker.is_repetition(after_e5, &searcher.zobrist_trail), "position after 1...e5 did not repeat");
+        assert!(
+            is_repetition(after_e5, searcher.root_pos.halfmove_clock, &searcher.zobrist_trail),
+            "position after 1...e5 did not repeat"
+        );
     }
 }

@@ -62,9 +62,9 @@ pub fn run(positions: usize) {
 
         let cfg = SearchConfig::new(limits, Instant::now(), stop_signal.clone(), 0, SearchParams::default());
         let mut history = History::new();
-        let mut searcher = Searcher::new(&cfg, &board, &trail, tt.clone());
+        let mut searcher = Searcher::new(&cfg, &board, &trail, &tt, &mut history);
 
-        searcher.iterative_deepening(&mut history);
+        searcher.iterative_deepening();
         total_nodes += searcher.nodes;
 
         let bar_width = 40;

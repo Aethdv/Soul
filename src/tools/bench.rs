@@ -102,9 +102,9 @@ pub fn run(depth: i32, hash_mb: usize) {
         let cfg = SearchConfig::new(limits.clone(), Instant::now(), stop_signal.clone(), 0, SearchParams::default());
 
         let mut history = History::new();
-        let mut searcher = Searcher::new(&cfg, &board, &trail, tt.clone());
+        let mut searcher = Searcher::new(&cfg, &board, &trail, &tt, &mut history);
 
-        searcher.iterative_deepening(&mut history);
+        searcher.iterative_deepening();
         search_time += t0.elapsed();
         nodes.fetch_add(searcher.nodes, Relaxed);
         done.fetch_add(1, Relaxed);

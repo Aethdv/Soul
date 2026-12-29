@@ -77,7 +77,7 @@ impl TableAndPool {
         }
 
         self.tt.bind_search_thread(0, cfg.threads);
-        let best = Searcher::new(cfg, &board, trail, self.tt.clone()).iterative_deepening(history);
+        let best = Searcher::new(cfg, &board, trail, &self.tt, history).iterative_deepening();
 
         cfg.stop.store(true, Ordering::Relaxed);
         if !self.pool.handles.is_empty() {
@@ -108,8 +108,8 @@ impl LazySmpPool {
                         let mut local_cfg = config.clone();
                         local_cfg.thread_id = helper_id;
                         let mut history = History::new();
-                        let mut searcher = Searcher::new(&local_cfg, board, trail, tt.clone());
-                        searcher.iterative_deepening(&mut history);
+                        let mut searcher = Searcher::new(&local_cfg, board, trail, &tt, &mut history);
+                        searcher.iterative_deepening();
                     })
                     .is_some()
                 {}

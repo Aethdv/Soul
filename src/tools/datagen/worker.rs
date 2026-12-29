@@ -137,8 +137,8 @@ impl SelfPlayWorker {
 
     fn search_position(&mut self, board: &Position) -> (i32, Option<Move>) {
         self.search_config.reset();
-        let mut searcher = Searcher::new(&self.search_config, board, &self.game_history, Arc::clone(&self.tt));
-        searcher.iterative_deepening(&mut self.history_table);
+        let mut searcher = Searcher::new(&self.search_config, board, &self.game_history, &self.tt, &mut self.history_table);
+        searcher.iterative_deepening();
         (searcher.best_score().unwrap_or(0), searcher.best_move())
     }
 }

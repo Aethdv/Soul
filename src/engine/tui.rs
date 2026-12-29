@@ -6,7 +6,7 @@ use crate::{
     color::{self, AMBER, BOLD, CLEAR_TO_EOL, GOLD, RESET, Rgb, SLATE, STEEL, TEAL},
     core::{
         board::Position,
-        defs::{Color, MATE, PieceType, Protocol, Square, is_mate},
+        defs::{Bitboard, Color, MATE, PieceType, Protocol, Square, is_mate},
         moves::Move,
         util::{fmt_count, fmt_duration},
     },
@@ -55,6 +55,44 @@ pub(super) struct SearchInfoData<'a> {
     pub(super) history:   &'a VecDeque<PvSnapshot>,
     pub(super) board:     &'a Position,
     pub(super) display:   &'a SearchDisplay,
+}
+
+pub(super) fn clear_screen() {
+    print!("\x1b[2J\x1b[H");
+    let _ = io::stdout().flush();
+}
+
+pub(super) fn print_line(protocol: Protocol, data: &SearchInfoData<'_>) {
+    if data.display.go_pretty && protocol == Protocol::Uci {
+        print_pretty_search_info(data);
+    } else {
+        print_search_info(protocol, data);
+    }
+}
+
+pub(super) fn print_best_move(protocol: Protocol, root_pos: &Position, best: Option<Move>) {
+    match (protocol, best) {
+        (Protocol::Uci, mv) => println!("bestmove {}", mv.unwrap_or(Move::null()).to_uci(root_pos.frc_notation)),
+        (Protocol::XBoard, Some(mv)) => println!("move {}", mv.to_xboard(root_pos.frc_notation)),
+        (Protocol::XBoard, None) => {
+            let stm = root_pos.stm;
+            let king_bb = root_pos.pieces(PieceType::King, stm);
+            let in_check = !king_bb.is_empty() && root_pos.is_attacked(king_bb.lsb(), stm.opposite(), Bitboard::EMPTY);
+            let result = if !in_check {
+                "1/2-1/2 {Stalemate}"
+            } else if stm == Color::White {
+                "0-1 {Black mates}"
+            } else {
+                "1-0 {White mates}"
+            };
+            println!("{result}");
+        },
+    }
+    let _ = io::stdout().flush();
+}
+
+pub(super) fn print_currmove(depth: i32, mv: Move, move_number: usize, frc_notation: bool) {
+    println!("info depth {depth} currmove {} currmovenumber {move_number}", mv.to_uci(frc_notation));
 }
 
 pub(super) fn print_search_info(protocol: Protocol, data: &SearchInfoData<'_>) {
