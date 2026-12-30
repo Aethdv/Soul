@@ -197,12 +197,13 @@ search_params! {
         //                  default  min   max
         T (good_capture_margin, 138,   0,  300),
 
-        //                default  min   max
-        T (asp_depth,           3,   1,    6),
-        T (asp_initial,        11,   1,   32),
-        T (asp_widen_div,       4,   1,   14),
-        T (asp_narrow,         61,   0,  100),
-        T (asp_reduction_max,   5,   0,    5),
+        //                default   min    max
+        T (asp_depth,           3,    1,     6),
+        T (asp_initial,        11,    1,    32),
+        T (asp_score_div,   16384, 4096, 65536),
+        T (asp_widen_div,       4,    1,    14),
+        T (asp_narrow,         61,    0,   100),
+        T (asp_reduction_max,   5,    0,     5),
 
         //                default   min   max
         T (qs_recapture_ply,    5,    2),

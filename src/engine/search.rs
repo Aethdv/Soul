@@ -411,7 +411,13 @@ impl<'cfg, 'tt, 'h> Searcher<'cfg, 'tt, 'h> {
             // .-- Aspiration Windows (~42 Elo)
             // | Scores usually don't change much between iterations,
             // | so a narrow window around the previous score gets us more cutoffs.
-            let mut delta = sp.asp_initial;
+            let score_term = if self.prev_score.is_mate() {
+                0
+            } else {
+                let s = self.prev_score.raw();
+                s * s / sp.asp_score_div
+            };
+            let mut delta = sp.asp_initial + score_term;
             let mut alpha = -Score::INF;
             let mut beta = Score::INF;
 
