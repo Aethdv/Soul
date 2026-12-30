@@ -8,7 +8,7 @@ use super::{SoulEntry, flip_result, flip_score};
 use crate::{
     core::{
         board::Position,
-        defs::{Color, MATE_BOUND, PieceType, Square},
+        defs::{Color, PieceType, Score, Square},
         moves::Move,
     },
     engine::wdl::wdl_model,
@@ -223,7 +223,7 @@ fn scan_viri_bytes(data: &[u8]) -> io::Result<GameScan> {
         }
 
         let magnitude = last_score.abs();
-        if magnitude >= MATE_BOUND {
+        if magnitude >= Score::MATE_BOUND.raw() {
             scan.mate_endings += 1;
         } else if magnitude >= MIN_DECISIVE_ENDING {
             scan.decisive_endings += 1;

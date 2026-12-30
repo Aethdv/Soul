@@ -1,6 +1,6 @@
 //! Colors, pieces, directions, score bounds and mate-score arithmetic.
 
-use std::ops::{Index, IndexMut, Not};
+use std::ops::{Add, Index, IndexMut, Neg, Not, Sub};
 
 pub(crate) use crate::core::primitives::*;
 
@@ -9,11 +9,82 @@ pub(crate) const MAX_MOVES: usize = 256;
 pub(crate) const MAX_PLY: usize = 246;
 pub(crate) const MAX_DEPTH: i32 = MAX_PLY as i32;
 
-pub(crate) const INF: i32 = 32_000;
-/// A mate n plies away scores MATE - n.
-pub(crate) const MATE: i32 = 30_000;
-/// Scores at or outside `±MATE_BOUND` are mate scores.
-pub(crate) const MATE_BOUND: i32 = MATE - MAX_PLY as i32 - 1;
+/// Side-to-move search score in centipawns, or a root-relative mate distance (`±(MATE - ply)`).
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[repr(transparent)]
+pub(crate) struct Score(pub(crate) i32);
+
+const _: () = assert!(size_of::<Score>() == size_of::<i32>());
+const _: () = assert!(align_of::<Score>() == align_of::<i32>());
+
+impl Score {
+    pub(crate) const ZERO: Self = Self(0);
+    pub(crate) const INF: Self = Self(32_000);
+    /// Sentinel for an absent eval or score (e.g. in-check TT stores).
+    pub(crate) const NONE: Self = Self(32_000);
+    /// A mate n plies away scores `MATE - n`.
+    pub(crate) const MATE: Self = Self(30_000);
+    /// Scores at or outside `±MATE_BOUND` are mate scores.
+    pub(crate) const MATE_BOUND: Self = Self(Self::MATE.0 - MAX_PLY as i32 - 1);
+
+    pub(crate) fn raw(self) -> i32 { self.0 }
+    /// Varies draws between -1 and +1 to avoid always preferring the first drawing line searched.
+    pub(crate) fn draw(nodes: u64) -> Self { Self((nodes & 0x2) as i32 - 1) }
+    pub(crate) fn mate_in(ply: usize) -> Self { Self(Self::MATE.0 - ply as i32) }
+    pub(crate) fn mated_in(ply: usize) -> Self { Self(-Self::MATE.0 + ply as i32) }
+    pub(crate) fn is_none(self) -> bool { self == Self::NONE }
+    pub(crate) fn is_win(self) -> bool { self.0 >= Self::MATE_BOUND.0 }
+    pub(crate) fn is_loss(self) -> bool { self.0 <= -Self::MATE_BOUND.0 }
+    pub(crate) fn is_mate(self) -> bool { self.is_win() || self.is_loss() }
+    pub(crate) fn abs(self) -> i32 { self.0.abs() }
+    pub(crate) fn mate_moves(self) -> i32 { (Self::MATE.0 - self.0.abs() + 1) / 2 }
+    pub(crate) fn clamp_normal(self) -> Self { Self(self.0.clamp(-(Self::MATE_BOUND.0 - 1), Self::MATE_BOUND.0 - 1)) }
+    pub(crate) fn lerp(self, to: Self, pct: i32) -> Self { Self((self.0 * (100 - pct) + to.0 * pct) / 100) }
+    pub(crate) fn to_i16_clamped(self) -> i16 { self.0.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16 }
+
+    /// Search mate scores are root-relative; TT scores are node-relative.
+    pub(crate) fn to_tt(self, ply: usize) -> i16 {
+        let v = if self.is_win() {
+            self.0 + ply as i32
+        } else if self.is_loss() {
+            self.0 - ply as i32
+        } else {
+            self.0
+        };
+        v as i16
+    }
+
+    pub(crate) fn from_tt(raw: i16, ply: usize) -> Self {
+        let s = Self(i32::from(raw));
+        if s.is_win() {
+            Self(s.0 - ply as i32)
+        } else if s.is_loss() {
+            Self(s.0 + ply as i32)
+        } else {
+            s
+        }
+    }
+}
+
+impl Neg for Score {
+    type Output = Self;
+    fn neg(self) -> Self { Self(-self.0) }
+}
+
+impl Add<i32> for Score {
+    type Output = Self;
+    fn add(self, rhs: i32) -> Self { Self(self.0 + rhs) }
+}
+
+impl Sub<i32> for Score {
+    type Output = Self;
+    fn sub(self, rhs: i32) -> Self { Self(self.0 - rhs) }
+}
+
+impl Sub<Self> for Score {
+    type Output = i32;
+    fn sub(self, rhs: Self) -> i32 { self.0 - rhs.0 }
+}
 
 /// Opening phase at N=B=1, R=2, Q=4: 4 + 4 + 8 + 8 = 24.
 pub const TOTAL_PHASE: i32 = 24;
@@ -249,51 +320,6 @@ impl GameOutcome {
         } else {
             Self::Draw
         }
-    }
-}
-
-/// Varies draws between -1 and +1 to avoid always preferring the first drawing line searched.
-#[inline]
-pub(crate) fn draw_score(nodes: u64) -> i32 { (nodes & 0x2) as i32 - 1 }
-
-/// A forced mate the side to move delivers.
-#[inline]
-pub(crate) fn is_win(score: i32) -> bool { score >= MATE_BOUND }
-
-/// A forced mate delivered against the side to move.
-#[inline]
-pub(crate) fn is_loss(score: i32) -> bool { score <= -MATE_BOUND }
-
-#[inline]
-pub(crate) fn is_mate(score: i32) -> bool { is_win(score) || is_loss(score) }
-
-#[inline]
-pub(crate) fn mate_in(ply: usize) -> i32 { MATE - ply as i32 }
-
-#[inline]
-pub(crate) fn mated_in(ply: usize) -> i32 { -MATE + ply as i32 }
-
-/// Search mate scores are root-relative; TT scores are node-relative.
-/// `score_from_tt` converts back.
-#[inline(always)]
-pub(crate) fn score_to_tt(score: i32, ply: usize) -> i32 {
-    if is_win(score) {
-        score + ply as i32
-    } else if is_loss(score) {
-        score - ply as i32
-    } else {
-        score
-    }
-}
-
-#[inline(always)]
-pub(crate) fn score_from_tt(score: i32, ply: usize) -> i32 {
-    if is_win(score) {
-        score - ply as i32
-    } else if is_loss(score) {
-        score + ply as i32
-    } else {
-        score
     }
 }
 

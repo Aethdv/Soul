@@ -18,10 +18,7 @@ use crate::engine::history::CORRECTION_SCALE;
 use crate::{
     core::{
         board::{Position, StateInfo, attacks::Pins, rowboard::RowBoard},
-        defs::{
-            Bitboard, Color, INF, LANE_PHASE, MATE_BOUND, MAX_DEPTH, MAX_PLY, PieceType, Protocol, Square, draw_score, is_loss,
-            is_mate, is_win, mate_in, mated_in,
-        },
+        defs::{Bitboard, Color, LANE_PHASE, MAX_DEPTH, MAX_PLY, PieceType, Protocol, Score, Square},
         moves::Move,
     },
     engine::{
@@ -235,7 +232,7 @@ impl Default for PvLine {
 pub(super) struct PvSnapshot {
     pub(super) depth:   i32,
     pub(super) time_ms: u128,
-    pub(super) score:   i32,
+    pub(super) score:   Score,
     pub(super) line:    PvLine,
 }
 
@@ -263,7 +260,7 @@ pub(crate) struct Searcher<'cfg, 'tt, 'h> {
     root_pos:         Position,
     root_moves:       Vec<RootMove>,
     prev_pv:          PvLine,
-    prev_score:       i32,
+    prev_score:       Score,
     iter_depth:       i32,
     last_print:       u128,
     pv_history:       VecDeque<PvSnapshot>,
@@ -305,7 +302,7 @@ impl<'cfg, 'tt, 'h> Searcher<'cfg, 'tt, 'h> {
             root_pos: *pos,
             root_moves,
             prev_pv: PvLine::new(),
-            prev_score: -INF,
+            prev_score: -Score::INF,
             iter_depth: 0,
             last_print: 0,
             pv_history: VecDeque::new(),
@@ -318,7 +315,7 @@ impl<'cfg, 'tt, 'h> Searcher<'cfg, 'tt, 'h> {
 
     #[cfg(feature = "datagen")]
     #[inline]
-    pub(crate) fn best_score(&self) -> Option<i32> { self.root_moves.first().map(|rm| rm.score) }
+    pub(crate) fn best_score(&self) -> Option<i32> { self.root_moves.first().map(|rm| rm.score.raw()) }
 
     fn build_tm(cfg: &SearchConfig, pos: &Position) -> TimeManager {
         let phase = i32::from(pos.psqt_accumulator().to_array()[LANE_PHASE]);
@@ -397,7 +394,7 @@ impl<'cfg, 'tt, 'h> Searcher<'cfg, 'tt, 'h> {
             // | We've found a forced mate, so there's no point searching further.
             if self.cfg.thread_id == 0
                 && self.tm.is_finite_budget()
-                && (self.prev_score >= mate_in(3) || self.prev_score == mated_in(2))
+                && (self.prev_score >= Score::mate_in(3) || self.prev_score == Score::mated_in(2))
             {
                 break;
             }
@@ -415,8 +412,8 @@ impl<'cfg, 'tt, 'h> Searcher<'cfg, 'tt, 'h> {
             // | Scores usually don't change much between iterations,
             // | so a narrow window around the previous score gets us more cutoffs.
             let mut delta = sp.asp_initial;
-            let mut alpha = if depth >= sp.asp_depth { (self.prev_score - delta).max(-INF) } else { -INF };
-            let mut beta = if depth >= sp.asp_depth { (self.prev_score + delta).min(INF) } else { INF };
+            let mut alpha = if depth >= sp.asp_depth { (self.prev_score - delta).max(-Score::INF) } else { -Score::INF };
+            let mut beta = if depth >= sp.asp_depth { (self.prev_score + delta).min(Score::INF) } else { Score::INF };
             let mut aborted = false;
 
             // .-- Aspiration Fail-High Reduction (~10 Elo)
@@ -443,10 +440,10 @@ impl<'cfg, 'tt, 'h> Searcher<'cfg, 'tt, 'h> {
                 if score <= alpha {
                     self.print_bound(depth, score, tui::ScoreBound::Upper);
                     asp_reduction = 0;
-                    if !is_mate(alpha) && !is_mate(beta) {
-                        beta = lerp(beta, alpha, sp.asp_narrow);
+                    if !alpha.is_mate() && !beta.is_mate() {
+                        beta = beta.lerp(alpha, sp.asp_narrow);
                     }
-                    alpha = (score - delta).max(-INF);
+                    alpha = (score - delta).max(-Score::INF);
                 } else if score >= beta {
                     // Earlier moves scored below beta, so the first match is the cutoff move.
                     // Rotate it to the front; sorting would mix scores from different depths.
@@ -455,7 +452,7 @@ impl<'cfg, 'tt, 'h> Searcher<'cfg, 'tt, 'h> {
                     }
                     self.print_bound(depth, score, tui::ScoreBound::Lower);
                     asp_reduction = (asp_reduction + 1).min(sp.asp_reduction_max);
-                    beta = (score + delta).min(INF);
+                    beta = (score + delta).min(Score::INF);
                 } else {
                     break;
                 }
@@ -478,8 +475,8 @@ impl<'cfg, 'tt, 'h> Searcher<'cfg, 'tt, 'h> {
                     root_moves: self.root_moves.len(),
                     best_nodes: self.root_moves[0].nodes,
                     total_nodes: self.nodes,
-                    score,
-                    prev_score: self.prev_score,
+                    score: score.raw(),
+                    prev_score: self.prev_score.raw(),
                 },
                 sp,
             );
@@ -512,12 +509,12 @@ impl<'cfg, 'tt, 'h> Searcher<'cfg, 'tt, 'h> {
     fn negamax<N: NodeType>(
         &mut self,
         mut depth: i32,
-        mut alpha: i32,
-        mut beta: i32,
+        mut alpha: Score,
+        mut beta: Score,
         ply: usize,
         last_critical_ply: usize,
         cut_node: bool,
-    ) -> Result<i32, SearchAborted> {
+    ) -> Result<Score, SearchAborted> {
         if depth <= 0 {
             return self.qsearch::<N>(alpha, beta, ply, None, 0);
         }
@@ -532,7 +529,7 @@ impl<'cfg, 'tt, 'h> Searcher<'cfg, 'tt, 'h> {
         self.nodes += 1;
 
         if self.is_draw(ply) {
-            return Ok(draw_score(self.nodes));
+            return Ok(Score::draw(self.nodes));
         }
 
         self.sel_depth = self.sel_depth.max(ply as i32);
@@ -549,8 +546,8 @@ impl<'cfg, 'tt, 'h> Searcher<'cfg, 'tt, 'h> {
         // | We know how close a mate can be at this ply, so don't search beyond it.
         // | Root still needs every move scored.
         if !N::ROOT {
-            alpha = alpha.max(mated_in(ply));
-            beta = beta.min(mate_in(ply + 1));
+            alpha = alpha.max(Score::mated_in(ply));
+            beta = beta.min(Score::mate_in(ply + 1));
             if alpha >= beta {
                 return Ok(alpha);
             }
@@ -593,8 +590,8 @@ impl<'cfg, 'tt, 'h> Searcher<'cfg, 'tt, 'h> {
         // .-- Static Eval
         // | A score for the position without searching moves, used by pruning.
         let raw_eval = if in_check {
-            tt::SCORE_NONE
-        } else if tt_data.eval != tt::SCORE_NONE {
+            Score::NONE
+        } else if !tt_data.eval.is_none() {
             tt_data.eval
         } else {
             self.evaluate()
@@ -603,21 +600,21 @@ impl<'cfg, 'tt, 'h> Searcher<'cfg, 'tt, 'h> {
         // .-- Correction History
         // | The same pawn or piece structure can make static eval consistently too high or low.
         // | Correction history learns that bias from the gap between static eval and search score.
-        let static_eval = if in_check { tt::SCORE_NONE } else { self.corrected_eval(raw_eval, ply) };
+        let static_eval = if in_check { Score::NONE } else { self.corrected_eval(raw_eval, ply) };
 
         // Positions in check have no static eval, but we still need the previous
         // one to judge whether that side's next position is improving.
-        let prev_eval = if ply >= 2 { self.stack[ply - 2].static_eval } else { tt::SCORE_NONE };
+        let prev_eval = if ply >= 2 { self.stack[ply - 2].static_eval } else { Score::NONE };
         self.stack[ply].static_eval = if in_check { prev_eval } else { static_eval };
 
         // .-- Improving Flag
         // | Has our position strengthened since our last turn?
         // | Without an earlier eval to compare against, count it as improving.
-        let improving = !in_check && (prev_eval == tt::SCORE_NONE || static_eval > prev_eval);
+        let improving = !in_check && (prev_eval.is_none() || static_eval > prev_eval);
 
         // .-- TT-Clamped Eval
         // | A mate score is a distance, not an evaluation, so we don't use it to clamp static eval.
-        let tt_clamped_eval = if is_mate(tt_data.score) {
+        let tt_clamped_eval = if tt_data.score.is_mate() {
             static_eval
         } else {
             tt::clamp_to_bound(tt_data.bound, tt_data.score, static_eval)
@@ -627,11 +624,11 @@ impl<'cfg, 'tt, 'h> Searcher<'cfg, 'tt, 'h> {
             // .-- Reverse Futility Pruning (~52 Elo)
             // | If eval clears beta by the margin, prune without searching.
             // | Blend the result toward beta to temper the unsearched estimate.
-            if depth <= sp.rfp_depth && !is_mate(tt_clamped_eval) {
+            if depth <= sp.rfp_depth && !tt_clamped_eval.is_mate() {
                 let margin = sp.rfp_base_margin + sp.rfp_margin * (depth - improving as i32) + sp.rfp_quad_margin * depth * depth;
 
                 if tt_clamped_eval - margin >= beta {
-                    return Ok(lerp(tt_clamped_eval, beta, sp.rfp_blend));
+                    return Ok(tt_clamped_eval.lerp(beta, sp.rfp_blend));
                 }
             }
 
@@ -671,8 +668,8 @@ impl<'cfg, 'tt, 'h> Searcher<'cfg, 'tt, 'h> {
                 self.pos.unmake_null_move(&undo);
                 self.stack[ply + 1].is_null = false;
 
-                if score >= beta && !is_loss(score) {
-                    let null_score = if is_win(score) { beta } else { score };
+                if score >= beta && !score.is_loss() {
+                    let null_score = if score.is_win() { beta } else { score };
 
                     // .-- NMP Verification Search (~1 Elo)
                     // | A deep null-move cutoff might be a zugzwang or a false cutoff.
@@ -713,7 +710,7 @@ impl<'cfg, 'tt, 'h> Searcher<'cfg, 'tt, 'h> {
             && matches!(tt_data.bound, tt::Bound::Upper | tt::Bound::Exact)
             && tt_data.score < probcut_beta;
 
-        if !N::PV && !in_check && excluded.is_null() && depth >= sp.probcut_depth_min && !is_mate(beta) && !tt_blocks_probcut {
+        if !N::PV && !in_check && excluded.is_null() && depth >= sp.probcut_depth_min && !beta.is_mate() && !tt_blocks_probcut {
             let mut picker = MovePicker::new_qsearch(tt_data.mv.filter(|mv| mv.is_capture()), self.cfg, pins, false);
 
             self.rb_snapshot(ply);
@@ -748,17 +745,17 @@ impl<'cfg, 'tt, 'h> Searcher<'cfg, 'tt, 'h> {
                     self.tt
                         .store(self.pos.hash, ply, probcut_depth + 1, score, mv, tt::Bound::Lower, tt_pv, raw_eval);
 
-                    if is_mate(score) {
+                    if score.is_mate() {
                         return Ok(score);
                     }
 
-                    return Ok(lerp(score, beta, sp.probcut_blend));
+                    return Ok(score.lerp(beta, sp.probcut_blend));
                 }
             }
         }
 
         let tt_move = tt_data.mv.filter(|&mv| is_legal(&self.pos, mv, ksq, pinned, checkers, opp));
-        let mut tt_extension = i32::from(N::PV && depth == 1 && tt_move.is_some() && is_mate(tt_data.score) && tt_data.depth > 0);
+        let mut tt_extension = i32::from(N::PV && depth == 1 && tt_move.is_some() && tt_data.score.is_mate() && tt_data.depth > 0);
 
         // .-- Singular Extensions
         // | A strong TT move may be holding the position together.
@@ -769,9 +766,9 @@ impl<'cfg, 'tt, 'h> Searcher<'cfg, 'tt, 'h> {
             && depth >= sp.singext_min_depth
             && tt_data.depth >= depth - sp.singext_tt_depth
             && tt_data.bound != tt::Bound::Upper
-            && !is_mate(tt_data.score)
+            && !tt_data.score.is_mate()
         {
-            let sing_beta = (tt_data.score - depth * sp.singext_margin).max(-MATE_BOUND);
+            let sing_beta = (tt_data.score - depth * sp.singext_margin).max(-Score::MATE_BOUND);
             let sing_depth = (depth - 1) / sp.singext_depth_div;
 
             // Verification runs at this ply and overwrites stack[ply].
@@ -788,7 +785,7 @@ impl<'cfg, 'tt, 'h> Searcher<'cfg, 'tt, 'h> {
                 // | The search still clears beta without the TT move, so this is a multicut.
                 // | Mate distances are unreliable with that move excluded, therefore return
                 // | beta for mates and the score itself otherwise.
-                return Ok(if is_mate(sing_score) { beta } else { sing_score });
+                return Ok(if sing_score.is_mate() { beta } else { sing_score });
             }
         }
 
@@ -807,7 +804,7 @@ impl<'cfg, 'tt, 'h> Searcher<'cfg, 'tt, 'h> {
         self.rb_snapshot(ply);
 
         let mut move_count = 0usize;
-        let mut best_score = -INF;
+        let mut best_score = -Score::INF;
         let mut best_move = Move::null();
 
         loop {
@@ -989,7 +986,7 @@ impl<'cfg, 'tt, 'h> Searcher<'cfg, 'tt, 'h> {
                     rm.score = score;
                     rm.pv.compose(mv, &self.stack[ply + 1].pv);
                 } else {
-                    rm.score = -INF;
+                    rm.score = -Score::INF;
                 }
             }
 
@@ -1064,9 +1061,9 @@ impl<'cfg, 'tt, 'h> Searcher<'cfg, 'tt, 'h> {
             return if !excluded.is_null() {
                 Ok(alpha)
             } else if in_check {
-                Ok(mated_in(ply))
+                Ok(Score::mated_in(ply))
             } else {
-                Ok(0)
+                Ok(Score::ZERO)
             };
         }
 
@@ -1086,7 +1083,7 @@ impl<'cfg, 'tt, 'h> Searcher<'cfg, 'tt, 'h> {
             && excluded.is_null()
             && !best_move.is_null()
             && !best_move.is_tactical()
-            && best_score.abs() < MATE_BOUND
+            && !best_score.is_mate()
             && !((bound == tt::Bound::Lower && best_score <= static_eval)
                 || (bound == tt::Bound::Upper && best_score >= static_eval))
         {
@@ -1106,12 +1103,12 @@ impl<'cfg, 'tt, 'h> Searcher<'cfg, 'tt, 'h> {
     // | scoring a position mid-tactic. In check, searches every evasion.
     fn qsearch<N: NodeType>(
         &mut self,
-        mut alpha: i32,
-        beta: i32,
+        mut alpha: Score,
+        beta: Score,
         ply: usize,
         prev_to: Option<Square>,
         qs_ply: i32,
-    ) -> Result<i32, SearchAborted> {
+    ) -> Result<Score, SearchAborted> {
         self.stack[ply].pv.len = 0;
         let sp = &self.cfg.search_params;
 
@@ -1122,7 +1119,7 @@ impl<'cfg, 'tt, 'h> Searcher<'cfg, 'tt, 'h> {
         self.nodes += 1;
 
         if self.is_draw(ply) {
-            return Ok(draw_score(self.nodes));
+            return Ok(Score::draw(self.nodes));
         }
 
         self.sel_depth = self.sel_depth.max(ply as i32);
@@ -1153,28 +1150,28 @@ impl<'cfg, 'tt, 'h> Searcher<'cfg, 'tt, 'h> {
         // .-- QSearch Evaluations & Evasions
         // | In check there is no stand-pat; the picker must generate every legal evasion.
         let (raw_eval, mut best_score) = if in_check {
-            (tt::SCORE_NONE, -INF)
+            (Score::NONE, -Score::INF)
         } else {
-            let raw_eval = if tt_data.eval != tt::SCORE_NONE {
+            let raw_eval = if !tt_data.eval.is_none() {
                 tt_data.eval
             } else {
                 let phase = extract_phase(&self.accumulator);
-                let lazy = self.corrected_eval(evaluate_psqt(&self.pos, &self.accumulator, phase), ply);
+                let lazy = self.corrected_eval(Score(evaluate_psqt(&self.pos, &self.accumulator, phase)), ply);
                 let lazy_floor = lazy - lazy_eval_margin(&self.pos, phase, sp); // ~1 Elo
                 if lazy_floor >= beta {
                     #[cfg(feature = "mvpstats")]
                     crate::engine::mvpstats::record_qs_standpat();
-                    return Ok(lerp(lazy, beta, sp.qs_lazy_blend));
+                    return Ok(lazy.lerp(beta, sp.qs_lazy_blend));
                 }
                 self.evaluate()
             };
 
             let eval = self.corrected_eval(raw_eval, ply);
-            let stand_pat = if is_mate(tt_data.score) { eval } else { tt::clamp_to_bound(tt_data.bound, tt_data.score, eval) };
+            let stand_pat = if tt_data.score.is_mate() { eval } else { tt::clamp_to_bound(tt_data.bound, tt_data.score, eval) };
             if stand_pat >= beta {
                 #[cfg(feature = "mvpstats")]
                 crate::engine::mvpstats::record_qs_standpat();
-                return Ok(lerp(stand_pat, beta, sp.qs_standpat_blend));
+                return Ok(stand_pat.lerp(beta, sp.qs_standpat_blend));
             }
 
             alpha = alpha.max(stand_pat);
@@ -1254,7 +1251,7 @@ impl<'cfg, 'tt, 'h> Searcher<'cfg, 'tt, 'h> {
         }
 
         if in_check && move_count == 0 {
-            return Ok(mated_in(ply));
+            return Ok(Score::mated_in(ply));
         }
 
         // .-- QSearch TT Store
@@ -1266,15 +1263,15 @@ impl<'cfg, 'tt, 'h> Searcher<'cfg, 'tt, 'h> {
     }
 
     #[inline]
-    fn evaluate(&mut self) -> i32 {
+    fn evaluate(&mut self) -> Score {
         let phase = extract_phase(&self.accumulator);
         let pawn = self.pawn_cache.probe(&self.pos);
         let features = SharedFeatures::with_pawn(&self.pos, &pawn, self.rb_store());
-        evaluate_generic::<i32>(&self.pos, &self.accumulator, phase, &self.eval_params, &features)
+        Score(evaluate_generic::<i32>(&self.pos, &self.accumulator, phase, &self.eval_params, &features))
     }
 
     #[inline]
-    fn corrected_eval(&self, raw_eval: i32, ply: usize) -> i32 {
+    fn corrected_eval(&self, raw_eval: Score, ply: usize) -> Score {
         #[cfg(feature = "nocorr")]
         let eval = {
             let _ = ply;
@@ -1289,13 +1286,13 @@ impl<'cfg, 'tt, 'h> Searcher<'cfg, 'tt, 'h> {
             raw_eval + correction
         };
 
-        eval.clamp(-(MATE_BOUND - 1), MATE_BOUND - 1)
+        eval.clamp_normal()
     }
 
     // At MAX_PLY, checked positions score as draws because there is no room to search an evasion.
-    fn max_ply_score(&mut self, ply: usize) -> i32 {
+    fn max_ply_score(&mut self, ply: usize) -> Score {
         if self.rb_checkers().is_not_empty() {
-            return draw_score(self.nodes);
+            return Score::draw(self.nodes);
         }
         let raw_eval = self.evaluate();
         self.corrected_eval(raw_eval, ply)
@@ -1356,7 +1353,7 @@ impl<'cfg, 'tt, 'h> Searcher<'cfg, 'tt, 'h> {
     fn node_count(&self) -> u64 { self.cfg.node_slots.iter().map(|s| s.load(Ordering::Relaxed)).sum() }
 
     #[cold]
-    fn search_info_data<'a>(&'a self, depth: i32, score: i32, pv: &'a PvLine, bound: tui::ScoreBound) -> tui::SearchInfoData<'a> {
+    fn search_info_data<'a>(&'a self, depth: i32, score: Score, pv: &'a PvLine, bound: tui::ScoreBound) -> tui::SearchInfoData<'a> {
         let ms = self.tm.elapsed().as_millis().max(1);
         let total = self.node_count();
         let nps = (u128::from(total) * 1000) / ms;
@@ -1377,7 +1374,7 @@ impl<'cfg, 'tt, 'h> Searcher<'cfg, 'tt, 'h> {
     }
 
     #[cold]
-    fn print_info(&self, depth: i32, score: i32, pv: &PvLine) {
+    fn print_info(&self, depth: i32, score: Score, pv: &PvLine) {
         if self.cfg.limits.silent || !self.cfg.display.post {
             return;
         }
@@ -1386,8 +1383,8 @@ impl<'cfg, 'tt, 'h> Searcher<'cfg, 'tt, 'h> {
     }
 
     #[cold]
-    fn print_bound(&self, depth: i32, score: i32, bound: tui::ScoreBound) {
-        if self.cfg.limits.silent || !self.cfg.display.post || is_mate(score) || self.root_moves[0].pv.len == 0 {
+    fn print_bound(&self, depth: i32, score: Score, bound: tui::ScoreBound) {
+        if self.cfg.limits.silent || !self.cfg.display.post || score.is_mate() || self.root_moves[0].pv.len == 0 {
             return;
         }
         let data = self.search_info_data(depth, score, &self.root_moves[0].pv, bound);
@@ -1524,7 +1521,7 @@ struct Stack {
     killers:       [Move; 2],
     moved_pt:      PieceType,
     moved_to:      Square,
-    static_eval:   i32,
+    static_eval:   Score,
     is_null:       bool,
     // Cutoffs at this ply since the grandparent was entered, used by the parent's LMR.
     cutoff_count:  i32,
@@ -1543,7 +1540,7 @@ impl Default for Stack {
             killers:       [Move::null(); 2],
             moved_pt:      PieceType::None,
             moved_to:      Square(0),
-            static_eval:   tt::SCORE_NONE,
+            static_eval:   Score::NONE,
             is_null:       false,
             cutoff_count:  0,
             excluded:      Move::null(),
@@ -1581,14 +1578,14 @@ impl NodeType for NonPvNode {
 
 struct RootMove {
     mv:    Move,
-    score: i32,
+    score: Score,
     pv:    Box<PvLine>,
     // Cumulative nodes searched under this move across iterations.
     nodes: u64,
 }
 
 impl RootMove {
-    fn new(mv: Move) -> Self { Self { mv, score: -INF, pv: Box::new(PvLine::new()), nodes: 0 } }
+    fn new(mv: Move) -> Self { Self { mv, score: -Score::INF, pv: Box::new(PvLine::new()), nodes: 0 } }
 }
 
 struct MoveUndo {
@@ -1605,8 +1602,6 @@ struct SearchAborted;
 fn boxed_array<T: Clone, const N: usize>(value: T) -> Box<[T; N]> {
     vec![value; N].into_boxed_slice().try_into().unwrap_or_else(|_| unreachable!())
 }
-
-fn lerp(from: i32, to: i32, pct: i32) -> i32 { (from * (100 - pct) + to * pct) / 100 }
 
 // A second occurrence ends search cycles without waiting for threefold.
 fn is_repetition(key: u64, halfmove_clock: u8, trail: &[u64]) -> bool {
@@ -1678,7 +1673,7 @@ mod tests {
     #[derive(PartialEq, Eq)]
     struct SearchOutcome {
         nodes:     u64,
-        score:     Option<i32>,
+        score:     Option<Score>,
         best_move: Option<Move>,
     }
 

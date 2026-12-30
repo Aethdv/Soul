@@ -14,19 +14,11 @@ use std::{
 };
 
 use crate::{
-    core::{
-        board::Position,
-        defs::{score_from_tt, score_to_tt},
-        moves::Move,
-        util::mulhi64,
-    },
+    core::{board::Position, defs::Score, moves::Move, util::mulhi64},
     engine::{movegen::is_pseudo_legal, search_params::SearchParams},
     hugepages::{HugePages, PageKind},
     numa::NumaTopology,
 };
-
-/// No eval stored, which is what an in-check store leaves behind.
-pub(super) const SCORE_NONE: i32 = 32000;
 
 const CLUSTER_SIZE: usize = 3;
 const AGE_MASK: u8 = 0x1F;
@@ -53,7 +45,7 @@ pub(super) enum Bound {
 impl Bound {
     /// Classifies the score against the window before search updates alpha.
     #[inline(always)]
-    pub(super) fn from_score(score: i32, alpha: i32, beta: i32) -> Self {
+    pub(super) fn from_score(score: Score, alpha: Score, beta: Score) -> Self {
         if score >= beta {
             Self::Lower
         } else if score > alpha {
@@ -71,7 +63,7 @@ impl Bound {
 }
 
 #[inline(always)]
-pub(super) fn can_cutoff(bound: Bound, score: i32, alpha: i32, beta: i32) -> bool {
+pub(super) fn can_cutoff(bound: Bound, score: Score, alpha: Score, beta: Score) -> bool {
     match bound {
         Bound::Exact => true,
         Bound::Lower => score >= beta,
@@ -81,7 +73,7 @@ pub(super) fn can_cutoff(bound: Bound, score: i32, alpha: i32, beta: i32) -> boo
 }
 
 #[inline(always)]
-pub(super) fn clamp_to_bound(bound: Bound, score: i32, eval: i32) -> i32 {
+pub(super) fn clamp_to_bound(bound: Bound, score: Score, eval: Score) -> Score {
     match bound {
         Bound::Exact => score,
         Bound::Lower => eval.max(score),
@@ -117,15 +109,15 @@ struct Cluster {
 pub(super) struct TtData {
     pub(super) mv:    Option<Move>,
     pub(super) pv:    bool,
-    pub(super) eval:  i32,
-    pub(super) score: i32,
+    pub(super) eval:  Score,
+    pub(super) score: Score,
     pub(super) bound: Bound,
     pub(super) depth: i32,
 }
 
 impl TtData {
     pub(super) const NONE: Self =
-        Self { mv: None, pv: false, eval: SCORE_NONE, score: SCORE_NONE, bound: Bound::None, depth: 0 };
+        Self { mv: None, pv: false, eval: Score::NONE, score: Score::NONE, bound: Bound::None, depth: 0 };
 }
 
 struct SlotWrite {
@@ -183,11 +175,11 @@ impl TtEntry {
 
         Some(TtData {
             mv: (!mv.is_null()).then_some(mv),
-            score: score_from_tt(i32::from(self.score.load(Ordering::Relaxed).cast_signed()), ply),
+            score: Score::from_tt(self.score.load(Ordering::Relaxed).cast_signed(), ply),
             depth: i32::from(packed_depth(packed)),
             bound,
             pv: packed_pv(packed),
-            eval: i32::from(self.eval.load(Ordering::Relaxed).cast_signed()),
+            eval: Score(i32::from(self.eval.load(Ordering::Relaxed).cast_signed())),
         })
     }
 
@@ -309,19 +301,29 @@ impl TranspositionTable {
     }
 
     #[inline(always)]
-    pub(super) fn store(&self, hash: u64, ply: usize, depth: i32, score: i32, mv: Move, bound: Bound, pv: bool, eval: i32) {
+    pub(super) fn store(&self, hash: u64, ply: usize, depth: i32, score: Score, mv: Move, bound: Bound, pv: bool, eval: Score) {
         self.store_in::<false>(hash, ply, depth, score, mv, bound, pv, eval);
     }
 
     /// QSearch floods the table with shallow entries, so its replacement is timid:
     /// a fresh deep result is never evicted for one.
     #[inline(always)]
-    pub(super) fn store_qs(&self, hash: u64, ply: usize, score: i32, mv: Move, bound: Bound, pv: bool, eval: i32) {
+    pub(super) fn store_qs(&self, hash: u64, ply: usize, score: Score, mv: Move, bound: Bound, pv: bool, eval: Score) {
         self.store_in::<true>(hash, ply, 0, score, mv, bound, pv, eval);
     }
 
     #[inline(always)]
-    fn store_in<const QS: bool>(&self, hash: u64, ply: usize, depth: i32, score: i32, mv: Move, bound: Bound, pv: bool, eval: i32) {
+    fn store_in<const QS: bool>(
+        &self,
+        hash: u64,
+        ply: usize,
+        depth: i32,
+        score: Score,
+        mv: Move,
+        bound: Bound,
+        pv: bool,
+        eval: Score,
+    ) {
         let key16 = verification_key(hash);
         let cur_age = self.generation.load(Ordering::Relaxed) & AGE_MASK;
         let age_factor = self.age_factor.load(Ordering::Relaxed);
@@ -343,8 +345,8 @@ impl TranspositionTable {
                 slot.store(SlotWrite {
                     key: key16,
                     mv: store_mv,
-                    score: score_to_tt(score, ply) as i16,
-                    eval: eval.clamp(i16::MIN as i32, i16::MAX as i32) as i16,
+                    score: score.to_tt(ply),
+                    eval: eval.to_i16_clamped(),
                     depth: depth.clamp(0, u8::MAX as i32) as u8,
                     bound,
                     age: cur_age,
@@ -391,8 +393,8 @@ impl TranspositionTable {
         cluster.slots[victim].store(SlotWrite {
             key: key16,
             mv: mv.inner(),
-            score: score_to_tt(score, ply) as i16,
-            eval: eval.clamp(i16::MIN as i32, i16::MAX as i32) as i16,
+            score: score.to_tt(ply),
+            eval: eval.to_i16_clamped(),
             depth: depth.clamp(0, u8::MAX as i32) as u8,
             bound,
             age: cur_age,

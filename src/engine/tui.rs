@@ -6,7 +6,7 @@ use crate::{
     color::{self, AMBER, BOLD, CLEAR_TO_EOL, GOLD, RESET, Rgb, SLATE, STEEL, TEAL},
     core::{
         board::Position,
-        defs::{Bitboard, Color, MATE, PieceType, Protocol, Square, is_mate},
+        defs::{Bitboard, Color, PieceType, Protocol, Score, Square},
         moves::Move,
         util::{fmt_count, fmt_duration},
     },
@@ -46,7 +46,7 @@ pub(super) struct SearchInfoData<'a> {
     pub(super) bound:     ScoreBound,
     pub(super) depth:     i32,
     pub(super) sel_depth: i32,
-    pub(super) score:     i32,
+    pub(super) score:     Score,
     pub(super) nodes:     u64,
     pub(super) nps:       u64,
     pub(super) time_ms:   u128,
@@ -145,7 +145,7 @@ pub(super) fn print_pretty_search_info(data: &SearchInfoData<'_>) {
 
     println!("{reset}{eol}\n");
 
-    let (wf, df, lf) = wdl::wdl_model(data.score, data.board.material_value());
+    let (wf, df, lf) = wdl::wdl_model(data.score.raw(), data.board.material_value());
     let bound = bound_mark(data.bound, ansi);
     let score = fmt_score_colored(data.score, 0, ansi);
 
@@ -196,7 +196,7 @@ fn eval_sparkline(history: &VecDeque<PvSnapshot>, enabled: bool) -> String {
     let mut out = String::with_capacity(history.len() * 20);
 
     for snap in history {
-        let level = ((sigmoid(snap.score) * 8.0) as usize).min(7);
+        let level = ((sigmoid(snap.score.raw()) * 8.0) as usize).min(7);
         write!(out, "{}{}", tui_fg(score_color(snap.score), enabled), BLOCKS[level]).unwrap();
     }
     out.push_str(reset);
@@ -217,38 +217,36 @@ fn fmt_nps(nps: u64) -> String {
     }
 }
 
-fn fmt_score_uci(score: i32) -> String {
-    if is_mate(score) {
-        let moves = if score > 0 { mate_moves(score) } else { -mate_moves(score) };
+fn fmt_score_uci(score: Score) -> String {
+    if score.is_mate() {
+        let moves = if score > Score::ZERO { score.mate_moves() } else { -score.mate_moves() };
         format!("mate {moves}")
     } else {
-        format!("cp {score}")
+        format!("cp {}", score.raw())
     }
 }
 
 /// Bare score text; `M5` / `-M3` for mates, signed pawns (`+1.23`) otherwise.
-fn fmt_score_num(score: i32) -> String {
-    if is_mate(score) {
-        let moves = mate_moves(score);
-        if score > 0 { format!("M{moves}") } else { format!("-M{moves}") }
+fn fmt_score_num(score: Score) -> String {
+    if score.is_mate() {
+        let moves = score.mate_moves();
+        if score > Score::ZERO { format!("M{moves}") } else { format!("-M{moves}") }
     } else {
-        format!("{:+.2}", f64::from(score) / 100.0)
+        format!("{:+.2}", f64::from(score.raw()) / 100.0)
     }
 }
-
-fn mate_moves(score: i32) -> i32 { (MATE - score.abs() + 1) / 2 }
 
 /// Logistic score mapping used by colors and the sparkline.
 #[inline]
 fn sigmoid(cp: i32) -> f64 { wdl::sigmoid(f64::from(cp), 1.0 / 150.0) }
 
-fn score_color(score: i32) -> Rgb {
-    if is_mate(score) {
+fn score_color(score: Score) -> Rgb {
+    if score.is_mate() {
         MATE_C
-    } else if score == 0 {
+    } else if score == Score::ZERO {
         color::LEVEL
     } else {
-        color::advantage((sigmoid(score) - 0.5) * 2.0)
+        color::advantage((sigmoid(score.raw()) - 0.5) * 2.0)
     }
 }
 
@@ -262,7 +260,7 @@ fn bound_mark(bound: ScoreBound, enabled: bool) -> String {
     format!("{}{glyph}{}", tui_fg(SLATE, enabled), ansi_code(RESET, enabled))
 }
 
-fn fmt_score_colored(score: i32, width: usize, enabled: bool) -> String {
+fn fmt_score_colored(score: Score, width: usize, enabled: bool) -> String {
     format!("{}{:>width$}{}", tui_fg(score_color(score), enabled), fmt_score_num(score), ansi_code(RESET, enabled))
 }
 
@@ -366,7 +364,7 @@ fn print_uci(data: &SearchInfoData<'_>) {
     let ansi = data.display.use_ansi;
     let pretty = data.display.pretty_print;
     let wdl_str = if data.display.show_wdl {
-        let (wf, _, lf) = wdl::wdl_model(data.score, data.board.material_value());
+        let (wf, _, lf) = wdl::wdl_model(data.score.raw(), data.board.material_value());
         let w = (wf * 1000.0).round() as u32;
         let l = (lf * 1000.0).round() as u32;
         let d = 1000u32.saturating_sub(w + l);
@@ -433,7 +431,7 @@ fn print_uci(data: &SearchInfoData<'_>) {
 fn print_xboard(data: &SearchInfoData<'_>) {
     let cs = (data.time_ms + 5) / 10;
     let mut line = String::with_capacity(128);
-    write!(line, "{:>2} {:>5} {:>6} {:>10}", data.depth, data.score, cs, data.nodes).unwrap();
+    write!(line, "{:>2} {:>5} {:>6} {:>10}", data.depth, data.score.raw(), cs, data.nodes).unwrap();
     for mv in &data.pv.moves[..data.pv.len] {
         write!(line, " {}", mv.to_xboard(data.board.frc_notation)).unwrap();
     }
