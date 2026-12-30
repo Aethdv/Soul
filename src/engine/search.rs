@@ -833,7 +833,7 @@ impl<'cfg, 'tt, 'h> Searcher<'cfg, 'tt, 'h> {
                     pushed_quiet = true;
                 }
 
-                if !N::PV && !in_check && !mv.is_tactical() && move_count >= 1 {
+                if !N::PV && !in_check && !mv.is_tactical() && !best_score.is_loss() {
                     // .-- Futility Pruning (~10 Elo)
                     // | At shallow depth, skip quiet moves whose eval is too low to raise alpha.
                     if depth <= sp.fp_depth {
@@ -902,7 +902,7 @@ impl<'cfg, 'tt, 'h> Searcher<'cfg, 'tt, 'h> {
             // .-- SEE Pruning (~20 Elo)
             // | SEE is reliable for captures, but only a rough guide for quiets,
             // | whose value may lie in threats and follow-ups elsewhere.
-            if !in_check && !N::PV && move_count >= 1 && (mv.is_capture() || lmr_depth <= sp.see_quiet_depth) {
+            if !in_check && !N::PV && !best_score.is_loss() && (mv.is_capture() || lmr_depth <= sp.see_quiet_depth) {
                 let margin =
                     if mv.is_capture() { -sp.see_capture_margin * depth } else { -sp.see_quiet_margin * lmr_depth * lmr_depth };
 
