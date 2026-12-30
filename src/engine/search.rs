@@ -412,8 +412,20 @@ impl<'cfg, 'tt, 'h> Searcher<'cfg, 'tt, 'h> {
             // | Scores usually don't change much between iterations,
             // | so a narrow window around the previous score gets us more cutoffs.
             let mut delta = sp.asp_initial;
-            let mut alpha = if depth >= sp.asp_depth { (self.prev_score - delta).max(-Score::INF) } else { -Score::INF };
-            let mut beta = if depth >= sp.asp_depth { (self.prev_score + delta).min(Score::INF) } else { Score::INF };
+            let mut alpha = -Score::INF;
+            let mut beta = Score::INF;
+
+            if depth >= sp.asp_depth {
+                alpha = self.prev_score - delta;
+                beta = self.prev_score + delta;
+                if alpha.is_loss() {
+                    alpha = -Score::INF;
+                }
+                if beta.is_win() {
+                    beta = Score::INF;
+                }
+            }
+
             let mut aborted = false;
 
             // .-- Aspiration Fail-High Reduction (~10 Elo)
@@ -443,7 +455,10 @@ impl<'cfg, 'tt, 'h> Searcher<'cfg, 'tt, 'h> {
                     if !alpha.is_mate() && !beta.is_mate() {
                         beta = beta.lerp(alpha, sp.asp_narrow);
                     }
-                    alpha = (score - delta).max(-Score::INF);
+                    alpha = score - delta;
+                    if alpha.is_loss() {
+                        alpha = -Score::INF;
+                    }
                 } else if score >= beta {
                     // Earlier moves scored below beta, so the first match is the cutoff move.
                     // Rotate it to the front; sorting would mix scores from different depths.
@@ -452,7 +467,10 @@ impl<'cfg, 'tt, 'h> Searcher<'cfg, 'tt, 'h> {
                     }
                     self.print_bound(depth, score, tui::ScoreBound::Lower);
                     asp_reduction = (asp_reduction + 1).min(sp.asp_reduction_max);
-                    beta = (score + delta).min(Score::INF);
+                    beta = score + delta;
+                    if beta.is_win() {
+                        beta = Score::INF;
+                    }
                 } else {
                     break;
                 }
