@@ -323,7 +323,7 @@ impl<'cfg, 'tt, 'h> Searcher<'cfg, 'tt, 'h> {
         TimeManager::new(&cfg.limits, cfg.start_time, pos.stm, cfg.overhead, phase, game_ply, &cfg.search_params)
     }
 
-    /// The last completed iteration supplies the move if a later one is interrupted.
+    /// Plays the last completed iteration's move, or a later fail-high if one rotated to front before abort.
     pub(crate) fn iterative_deepening(&mut self) -> Option<Move> {
         let sp = &self.cfg.search_params;
         self.history.params = HistoryParams::from(sp);
@@ -494,7 +494,7 @@ impl<'cfg, 'tt, 'h> Searcher<'cfg, 'tt, 'h> {
             }
         }
 
-        let best = self.prev_pv.get(0).unwrap_or(self.root_moves[0].mv);
+        let best = self.root_moves[0].mv;
         if !self.cfg.limits.silent {
             tui::print_best_move(self.cfg.limits.protocol, &self.root_pos, Some(best));
         }
@@ -1384,7 +1384,7 @@ impl<'cfg, 'tt, 'h> Searcher<'cfg, 'tt, 'h> {
 
     #[cold]
     fn print_bound(&self, depth: i32, score: Score, bound: tui::ScoreBound) {
-        if self.cfg.limits.silent || !self.cfg.display.post || score.is_mate() || self.root_moves[0].pv.len == 0 {
+        if self.cfg.limits.silent || !self.cfg.display.post || self.root_moves[0].pv.len == 0 {
             return;
         }
         let data = self.search_info_data(depth, score, &self.root_moves[0].pv, bound);
