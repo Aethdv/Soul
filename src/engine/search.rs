@@ -461,6 +461,9 @@ impl<'cfg, 'tt, 'h> Searcher<'cfg, 'tt, 'h> {
             }
 
             if aborted {
+                if self.prev_pv.get(0).is_some_and(|prev| prev != self.root_moves[0].mv) {
+                    self.print_info(depth - 1, self.prev_score, &self.prev_pv);
+                }
                 break; // don't sort an incomplete iteration; its scores come from different depths.
             }
 
