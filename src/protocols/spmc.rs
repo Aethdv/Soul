@@ -6,7 +6,7 @@ use std::{
         Arc,
         atomic::{
             AtomicBool, AtomicPtr, AtomicU32,
-            Ordering::{Acquire, Relaxed, Release},
+            Ordering::{AcqRel, Acquire, Relaxed, Release},
         },
     },
 };
@@ -24,7 +24,7 @@ pub(super) struct Receiver<M> {
 
 struct Shared<M> {
     msg:           AtomicPtr<M>,
-    ready:         AtomicBool,
+    in_flight:     AtomicBool,
     futex:         AtomicU32,
     exit:          AtomicBool,
     num_receivers: u32,
@@ -33,7 +33,7 @@ struct Shared<M> {
 pub(super) fn channel<M>(num_receivers: u32) -> (Sender<M>, Vec<Receiver<M>>) {
     let shared = Arc::new(Shared {
         msg: AtomicPtr::new(ptr::null_mut()),
-        ready: AtomicBool::new(false),
+        in_flight: AtomicBool::new(false),
         futex: AtomicU32::new(pack(0, false)),
         exit: AtomicBool::new(false),
         num_receivers,
@@ -50,9 +50,10 @@ pub(super) fn channel<M>(num_receivers: u32) -> (Sender<M>, Vec<Receiver<M>>) {
 impl<M> Sender<M> {
     pub(super) fn send(&self, msg: M) {
         let shared = &*self.shared;
+        assert!(!shared.in_flight.swap(true, AcqRel), "a message is already in flight");
+
         let boxed = Box::new(msg);
         shared.msg.store(Box::into_raw(boxed), Relaxed);
-        shared.ready.store(true, Release);
 
         let (_, generation) = unpack(shared.futex.load(Relaxed));
         shared.futex.store(pack(shared.num_receivers, !generation), Release);
@@ -69,8 +70,6 @@ impl<M> Sender<M> {
             val = shared.futex.load(Acquire);
         }
 
-        shared.ready.store(false, Release);
-
         let ptr = shared.msg.swap(ptr::null_mut(), Relaxed);
         if !ptr.is_null() {
             // SAFETY: send created this with Box::into_raw, and zero outstanding
@@ -79,12 +78,15 @@ impl<M> Sender<M> {
                 drop(Box::from_raw(ptr));
             }
         }
+
+        shared.in_flight.store(false, Release);
     }
 
     /// Shuts the channel down and wakes every receiver.
     pub(super) fn wake(&self) {
         let shared = &*self.shared;
         shared.exit.store(true, Release);
+        shared.futex.fetch_xor(1 << 31, Release);
         wake_all(&shared.futex);
     }
 }
@@ -101,7 +103,7 @@ impl<M> Receiver<M> {
                 return None;
             }
 
-            if shared.ready.load(Acquire) && unpack(val).1 == self.generation {
+            if unpack(val).1 == self.generation {
                 break;
             }
             wait(&shared.futex, val);
@@ -124,12 +126,11 @@ impl<M> Receiver<M> {
     }
 }
 
-// SAFETY: Single-producer design. Each receiver is used from one thread.
-// The msg pointer is guarded by the futex + generation protocol.
+// SAFETY: Sender moves M into the channel and drops it in wait; in_flight
+// prevents overlapping sends. Receivers borrow &M concurrently inside recv.
 unsafe impl<M: Send> Send for Sender<M> {}
-unsafe impl<M: Sync> Sync for Sender<M> {}
-unsafe impl<M: Send> Send for Receiver<M> {}
-unsafe impl<M: Sync> Sync for Receiver<M> {}
+unsafe impl<M: Send> Sync for Sender<M> {}
+unsafe impl<M: Sync> Send for Receiver<M> {}
 
 fn pack(remaining: u32, generation: bool) -> u32 {
     debug_assert!(remaining < u32::MAX >> 1);
@@ -137,3 +138,16 @@ fn pack(remaining: u32, generation: bool) -> u32 {
 }
 
 fn unpack(v: u32) -> (u32, bool) { (v & (u32::MAX >> 1), (v >> 31) != 0) }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[should_panic(expected = "a message is already in flight")]
+    fn second_send_while_in_flight_panics() {
+        let (tx, _rxs) = channel::<u32>(1);
+        tx.send(1);
+        tx.send(2);
+    }
+}
