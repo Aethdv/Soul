@@ -25,7 +25,7 @@ impl Score {
     /// A mate n plies away scores `MATE - n`.
     pub(crate) const MATE: Self = Self(30_000);
     /// Scores at or outside `±MATE_BOUND` are mate scores.
-    pub(crate) const MATE_BOUND: Self = Self(Self::MATE.0 - MAX_PLY as i32 - 1);
+    pub(crate) const MATE_BOUND: Self = Self(Self::MATE.0 - MAX_PLY as i32);
 
     pub(crate) fn raw(self) -> i32 { self.0 }
     /// Varies draws between -1 and +1 to avoid always preferring the first drawing line searched.
@@ -57,9 +57,11 @@ impl Score {
     pub(crate) fn from_tt(raw: i16, ply: usize) -> Self {
         let s = Self(i32::from(raw));
         if s.is_win() {
-            Self(s.0 - ply as i32)
+            let shifted = Self(s.0 - ply as i32);
+            if shifted.is_win() { shifted } else { Self::NONE }
         } else if s.is_loss() {
-            Self(s.0 + ply as i32)
+            let shifted = Self(s.0 + ply as i32);
+            if shifted.is_loss() { shifted } else { Self::NONE }
         } else {
             s
         }
@@ -408,4 +410,15 @@ mod tests {
     #[test]
     #[should_panic(expected = "PieceType::None cannot be colored")]
     fn piece_new_rejects_none() { let _ = Piece::new(PieceType::None, Color::White); }
+
+    #[test]
+    fn tt_mate_overflow_returns_none() {
+        let win = Score::mate_in(130).to_tt(0);
+        assert_eq!(Score::from_tt(win, 116), Score::mate_in(MAX_PLY));
+        assert_eq!(Score::from_tt(win, 117), Score::NONE);
+
+        let loss = Score::mated_in(130).to_tt(0);
+        assert_eq!(Score::from_tt(loss, 116), Score::mated_in(MAX_PLY));
+        assert_eq!(Score::from_tt(loss, 117), Score::NONE);
+    }
 }

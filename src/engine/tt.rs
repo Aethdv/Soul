@@ -172,11 +172,13 @@ impl TtEntry {
         }
 
         let mv = Move::from_u16(self.mv.load(Ordering::Relaxed));
+        let score = Score::from_tt(self.score.load(Ordering::Relaxed).cast_signed(), ply);
+        let (bound, depth) = if score.is_none() { (Bound::None, 0) } else { (bound, i32::from(packed_depth(packed))) };
 
         Some(TtData {
             mv: (!mv.is_null()).then_some(mv),
-            score: Score::from_tt(self.score.load(Ordering::Relaxed).cast_signed(), ply),
-            depth: i32::from(packed_depth(packed)),
+            score,
+            depth,
             bound,
             pv: packed_pv(packed),
             eval: Score(i32::from(self.eval.load(Ordering::Relaxed).cast_signed())),
