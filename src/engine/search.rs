@@ -382,7 +382,7 @@ impl<'cfg, 'tt, 'h> Searcher<'cfg, 'tt, 'h> {
             if self.cfg.thread_id == 0
                 && depth > 1
                 && ((clocked && self.tm.should_stop(elapsed_ms, prev_depth_ms, sp))
-                    || (self.cfg.limits.softnodes > 0 && self.nodes >= self.cfg.limits.softnodes))
+                    || (self.cfg.limits.softnodes > 0 && self.node_count() >= self.cfg.limits.softnodes))
             {
                 break;
             }
@@ -1364,7 +1364,10 @@ impl<'cfg, 'tt, 'h> Searcher<'cfg, 'tt, 'h> {
 
     // Each thread updates its slot every NODE_CHECK_INTERVAL nodes.
     #[inline(always)]
-    fn node_count(&self) -> u64 { self.cfg.node_slots.iter().map(|s| s.load(Ordering::Relaxed)).sum() }
+    fn node_count(&self) -> u64 {
+        self.cfg.node_slots[self.cfg.thread_id].store(self.nodes, Ordering::Relaxed);
+        self.cfg.node_slots.iter().map(|s| s.load(Ordering::Relaxed)).sum()
+    }
 
     #[cold]
     fn search_info_data<'a>(&'a self, depth: i32, score: Score, pv: &'a PvLine, bound: tui::ScoreBound) -> tui::SearchInfoData<'a> {
