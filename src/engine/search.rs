@@ -1240,7 +1240,7 @@ impl<'cfg, 'tt, 'h> Searcher<'cfg, 'tt, 'h> {
             // .-- QSearch SEE Pruning (~65 Elo)
             // | Prune moves whose destination-square exchange loses too much material.
             // | In check, even a losing capture may be the only legal evasion.
-            if !in_check && !see_ge(&self.pos, mv, sp.qs_see_margin, &pins, &self.cfg.see_values) {
+            if !in_check && !see_ge(&self.pos, mv, sp.qs_see_margin, &pins, &self.cfg.see_values) && !self.pos.gives_check(mv) {
                 continue;
             }
 
