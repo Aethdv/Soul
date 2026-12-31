@@ -159,7 +159,7 @@ impl TtEntry {
 
     /// The Acquire on `key` is the read half of the store's Release.
     #[inline(always)]
-    fn probe_read(&self, key16: u16, ply: usize) -> Option<TtData> {
+    fn probe_read(&self, key16: u16, ply: usize, halfmove_clock: u8) -> Option<TtData> {
         if self.key.load(Ordering::Acquire) != key16 {
             return None;
         }
@@ -172,7 +172,7 @@ impl TtEntry {
         }
 
         let mv = Move::from_u16(self.mv.load(Ordering::Relaxed));
-        let score = Score::from_tt(self.score.load(Ordering::Relaxed).cast_signed(), ply);
+        let score = Score::from_tt(self.score.load(Ordering::Relaxed).cast_signed(), ply, halfmove_clock);
         let (bound, depth) = if score.is_none() { (Bound::None, 0) } else { (bound, i32::from(packed_depth(packed))) };
 
         Some(TtData {
@@ -288,7 +288,7 @@ impl TranspositionTable {
             .cluster(self.index(pos.hash))
             .slots
             .iter()
-            .find_map(|slot| slot.probe_read(key16, ply))
+            .find_map(|slot| slot.probe_read(key16, ply, pos.halfmove_clock))
         else {
             return TtData::NONE;
         };
