@@ -1,7 +1,10 @@
 //! Lazy SMP thread pool.
 
 use std::{
-    sync::{Arc, atomic::Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     thread,
 };
 
@@ -20,7 +23,7 @@ pub(super) const DEFAULT_HASH_MB: usize = 16;
 pub(super) const MAX_HASH_MB: usize = 524288;
 pub(super) const MAX_THREADS: usize = 1024;
 
-type SearchJob = (SearchConfig, Position, Vec<u64>);
+type SearchJob = (SearchConfig, Position, Vec<u64>, u64);
 
 #[derive(Clone)]
 pub(super) struct TableAndPool {
@@ -31,8 +34,9 @@ pub(super) struct TableAndPool {
 }
 
 struct LazySmpPool {
-    tx:      spmc::Sender<SearchJob>,
-    handles: Vec<thread::JoinHandle<()>>,
+    tx:          spmc::Sender<SearchJob>,
+    handles:     Vec<thread::JoinHandle<()>>,
+    history_gen: AtomicU64,
 }
 
 impl Default for TableAndPool {
@@ -46,6 +50,7 @@ impl Default for TableAndPool {
 impl TableAndPool {
     pub(super) fn tt(&self) -> &TranspositionTable { &self.tt }
     pub(super) fn threads(&self) -> usize { self.threads }
+    pub(super) fn clear_history(&self) { self.pool.history_gen.fetch_add(1, Ordering::Relaxed); }
 
     pub(super) fn set_hash(&mut self, mb: usize) {
         self.hash_mb = mb.clamp(1, MAX_HASH_MB);
@@ -75,7 +80,8 @@ impl TableAndPool {
         if use_helpers {
             let mut helper_cfg = cfg.clone();
             helper_cfg.limits.silent = true;
-            self.pool.tx.send((helper_cfg, board, trail.to_vec()));
+            let history_gen = self.pool.history_gen.load(Ordering::Relaxed);
+            self.pool.tx.send((helper_cfg, board, trail.to_vec(), history_gen));
         }
 
         self.tt.bind_search_thread(0, cfg.threads);
@@ -107,14 +113,19 @@ impl LazySmpPool {
             let tt = Arc::clone(&tt);
 
             handles.push(thread::spawn(move || {
-                // Pin before the loop so each search's History is first-touched on the helper's NUMA node.
+                // Pin before allocating History so its pages are first-touched on the helper's NUMA node.
                 tt.bind_search_thread(helper_id, threads);
+                let mut history = History::new();
+                let mut history_gen = 0;
 
                 while rx
-                    .recv(|(config, board, trail)| {
+                    .recv(|(config, board, trail, job_gen)| {
+                        if *job_gen != history_gen {
+                            history.clear();
+                            history_gen = *job_gen;
+                        }
                         let mut local_cfg = config.clone();
                         local_cfg.thread_id = helper_id;
-                        let mut history = History::new();
                         let mut searcher = Searcher::new(&local_cfg, board, trail, &tt, &mut history);
                         searcher.iterative_deepening();
                     })
@@ -122,7 +133,7 @@ impl LazySmpPool {
                 {}
             }));
         }
-        Arc::new(Self { tx, handles })
+        Arc::new(Self { tx, handles, history_gen: AtomicU64::new(0) })
     }
 }
 

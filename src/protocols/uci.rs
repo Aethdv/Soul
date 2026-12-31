@@ -355,6 +355,7 @@ fn process_command(state: &mut UciState, input: &str) -> bool {
         "ucinewgame" => {
             state.stop_search();
             state.game.clear_history();
+            state.search.clear_history();
             // SAFETY: stop_search waits for search() to return with all helpers parked.
             unsafe { state.search.tt().clear(state.search.threads()) };
             state.game.load(Position::from_fen(STARTPOS), state.frc_notation);
