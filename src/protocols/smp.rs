@@ -11,6 +11,7 @@ use crate::{
         history::History,
         search::{SearchConfig, Searcher},
         tt::TranspositionTable,
+        tui,
     },
     protocols::spmc,
 };
@@ -85,6 +86,11 @@ impl TableAndPool {
         }
 
         cfg.stop.store(false, Ordering::Relaxed);
+
+        if !cfg.limits.silent && cfg.limits.perft.is_none() {
+            tui::print_best_move(cfg.limits.protocol, &board, best);
+        }
+
         best
     }
 }

@@ -349,9 +349,6 @@ impl<'cfg, 'tt, 'h> Searcher<'cfg, 'tt, 'h> {
         }
 
         if self.root_moves.is_empty() {
-            if !self.cfg.limits.silent {
-                tui::print_best_move(self.cfg.limits.protocol, &self.root_pos, None);
-            }
             return None;
         }
 
@@ -515,11 +512,7 @@ impl<'cfg, 'tt, 'h> Searcher<'cfg, 'tt, 'h> {
             }
         }
 
-        let best = self.prev_pv.get(0).unwrap_or(self.root_moves[0].mv);
-        if !self.cfg.limits.silent {
-            tui::print_best_move(self.cfg.limits.protocol, &self.root_pos, Some(best));
-        }
-        Some(best)
+        Some(self.prev_pv.get(0).unwrap_or(self.root_moves[0].mv))
     }
 
     // We do negamax instead of minimax because the zero-sum symmetry folds both

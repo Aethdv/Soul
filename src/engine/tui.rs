@@ -70,7 +70,7 @@ pub(super) fn print_line(protocol: Protocol, data: &SearchInfoData<'_>) {
     }
 }
 
-pub(super) fn print_best_move(protocol: Protocol, root_pos: &Position, best: Option<Move>) {
+pub(crate) fn print_best_move(protocol: Protocol, root_pos: &Position, best: Option<Move>) {
     match (protocol, best) {
         (Protocol::Uci, mv) => println!("bestmove {}", mv.unwrap_or(Move::null()).to_uci(root_pos.frc_notation)),
         (Protocol::XBoard, Some(mv)) => println!("move {}", mv.to_xboard(root_pos.frc_notation)),
