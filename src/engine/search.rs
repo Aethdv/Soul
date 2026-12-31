@@ -329,7 +329,7 @@ impl<'cfg, 'tt, 'h> Searcher<'cfg, 'tt, 'h> {
         self.history.params = HistoryParams::from(sp);
         self.nodes = 0;
 
-        if self.cfg.display.go_pretty && self.cfg.limits.protocol == Protocol::Uci {
+        if !self.cfg.limits.silent && self.cfg.display.go_pretty && self.cfg.limits.protocol == Protocol::Uci {
             tui::clear_screen();
         }
 
@@ -343,7 +343,7 @@ impl<'cfg, 'tt, 'h> Searcher<'cfg, 'tt, 'h> {
 
         if !self.root_moves.is_empty() && !self.cfg.limits.searchmoves.is_empty() {
             self.root_moves.retain(|rm| self.cfg.limits.searchmoves.contains(&rm.mv));
-            if self.root_moves.is_empty() {
+            if self.root_moves.is_empty() && !self.cfg.limits.silent {
                 eprintln!("info string error: no legal moves match searchmoves");
             }
         }
@@ -1347,11 +1347,11 @@ impl<'cfg, 'tt, 'h> Searcher<'cfg, 'tt, 'h> {
             || (self.cfg.limits.nodes > 0 && self.node_count() >= self.cfg.limits.nodes)
         {
             self.cfg.stop.store(true, Ordering::Relaxed);
-            // Signal the pool to stop, but finish depth 1 so bestmove comes from search.
-            return self.iter_depth > 1;
+            // Signal the pool to stop; thread 0 still finishes depth 1 so bestmove comes from search.
+            return self.cfg.thread_id != 0 || self.iter_depth > 1;
         }
 
-        if self.cfg.display.go_pretty {
+        if !self.cfg.limits.silent && self.cfg.display.go_pretty {
             let now_ms = self.tm.elapsed().as_millis();
             if now_ms - self.last_print > PRINT_UPDATE_MS {
                 self.last_print = now_ms;

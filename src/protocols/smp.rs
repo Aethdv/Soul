@@ -71,7 +71,8 @@ impl TableAndPool {
 
     /// Runs the main search alongside the helpers and waits for them to finish.
     pub(super) fn search(&self, cfg: &SearchConfig, board: Position, trail: &[u64], history: &mut History) -> Option<Move> {
-        if !self.pool.handles.is_empty() {
+        let use_helpers = !self.pool.handles.is_empty() && cfg.limits.perft.is_none();
+        if use_helpers {
             let mut helper_cfg = cfg.clone();
             helper_cfg.limits.silent = true;
             self.pool.tx.send((helper_cfg, board, trail.to_vec()));
@@ -81,7 +82,7 @@ impl TableAndPool {
         let best = Searcher::new(cfg, &board, trail, &self.tt, history).iterative_deepening();
 
         cfg.stop.store(true, Ordering::Relaxed);
-        if !self.pool.handles.is_empty() {
+        if use_helpers {
             self.pool.tx.wait();
         }
 
