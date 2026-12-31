@@ -299,7 +299,7 @@ pub fn print_help(use_ansi: bool) {
 }
 
 /// Reads commands while the main thread waits for search to finish.
-/// Answers `isready` and signals `stop`/`quit` without waiting for search.
+/// Signals `stop`/`quit` without waiting for search.
 fn spawn_stdin_listener(stop: Arc<AtomicBool>) -> mpsc::Receiver<String> {
     let (tx, rx) = mpsc::channel();
 
@@ -314,11 +314,6 @@ fn spawn_stdin_listener(stop: Arc<AtomicBool>) -> mpsc::Receiver<String> {
             };
 
             match cmd {
-                "isready" => {
-                    println!("readyok");
-                    let _ = io::stdout().flush();
-                    continue;
-                },
                 "quit" | "q" => {
                     let _ = tx.send(line);
                     stop.store(true, Ordering::Relaxed);
