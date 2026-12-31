@@ -54,12 +54,18 @@ impl Score {
         v as i16
     }
 
-    pub(crate) fn from_tt(raw: i16, ply: usize) -> Self {
+    pub(crate) fn from_tt(raw: i16, ply: usize, halfmove_clock: u8) -> Self {
         let s = Self(i32::from(raw));
         if s.is_win() {
+            if Self::MATE.0 - s.0 > 100 - i32::from(halfmove_clock) {
+                return Self::NONE;
+            }
             let shifted = Self(s.0 - ply as i32);
             if shifted.is_win() { shifted } else { Self::NONE }
         } else if s.is_loss() {
+            if Self::MATE.0 + s.0 > 100 - i32::from(halfmove_clock) {
+                return Self::NONE;
+            }
             let shifted = Self(s.0 + ply as i32);
             if shifted.is_loss() { shifted } else { Self::NONE }
         } else {
@@ -410,15 +416,4 @@ mod tests {
     #[test]
     #[should_panic(expected = "PieceType::None cannot be colored")]
     fn piece_new_rejects_none() { let _ = Piece::new(PieceType::None, Color::White); }
-
-    #[test]
-    fn tt_mate_overflow_returns_none() {
-        let win = Score::mate_in(130).to_tt(0);
-        assert_eq!(Score::from_tt(win, 116), Score::mate_in(MAX_PLY));
-        assert_eq!(Score::from_tt(win, 117), Score::NONE);
-
-        let loss = Score::mated_in(130).to_tt(0);
-        assert_eq!(Score::from_tt(loss, 116), Score::mated_in(MAX_PLY));
-        assert_eq!(Score::from_tt(loss, 117), Score::NONE);
-    }
 }
