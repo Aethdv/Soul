@@ -163,6 +163,7 @@ fn handle_command<'a>(state: &mut XBoardState, cmd: &str, args: &mut impl Iterat
         "new" => {
             state.stop_search();
             state.game.clear_history();
+            state.search.clear_history();
             state.game.load(Position::from_fen(STARTPOS), state.frc_notation);
             // SAFETY: stop_search joins the search thread, which waits for all
             // helpers to finish before returning.
