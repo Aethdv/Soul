@@ -97,8 +97,8 @@ pub(crate) struct SearchConfig {
     pub(crate) overhead: u64,
     pub(crate) threads: usize,
     pub(crate) thread_id: usize,
-    // Each thread updates only its own slot.
-    node_slots: Arc<[AtomicU64]>,
+    // Each thread writes only its own slot.
+    node_slots: Arc<[NodeSlot]>,
     pub(crate) mvvlva_victim: [i32; 8],
     pub(crate) mvvlva_attacker: [i32; 8],
     pub(crate) see_values: [i32; 8],
@@ -155,7 +155,7 @@ impl SearchConfig {
         self.start_time = Instant::now();
         self.stop.store(false, Ordering::Relaxed);
         for slot in &*self.node_slots {
-            slot.store(0, Ordering::Relaxed);
+            slot.nodes.store(0, Ordering::Relaxed);
         }
     }
 
@@ -171,7 +171,7 @@ impl SearchConfig {
         base + log_depth * log_moves / div
     }
 
-    fn node_slots(threads: usize) -> Arc<[AtomicU64]> { (0..threads).map(|_| AtomicU64::new(0)).collect() }
+    fn node_slots(threads: usize) -> Arc<[NodeSlot]> { (0..threads).map(|_| NodeSlot::default()).collect() }
 
     // Most Valuable Victim, Least Valuable Attacker.
     fn build_mvvlva(sp: &SearchParams) -> ([i32; 8], [i32; 8]) {
@@ -228,12 +228,32 @@ impl Default for PvLine {
     fn default() -> Self { Self::new() }
 }
 
+// Aligned so one thread's node counter never shares a cache line with another's.
+#[repr(align(64))]
+#[derive(Default)]
+struct NodeSlot {
+    nodes: AtomicU64,
+}
+
+const _: () = assert!(size_of::<NodeSlot>() == 64);
+const _: () = assert!(align_of::<NodeSlot>() == 64);
+
 #[derive(Clone, Copy)]
 pub(super) struct PvSnapshot {
     pub(super) depth:   i32,
     pub(super) time_ms: u128,
     pub(super) score:   Score,
     pub(super) line:    PvLine,
+}
+
+pub(crate) struct SearchResult {
+    pub(crate) best_move: Move,
+    pub(crate) depth: i32,
+    pub(crate) score: Score,
+    pub(crate) nodes: u64,
+    sel_depth: i32,
+    pv: PvLine,
+    history: VecDeque<PvSnapshot>,
 }
 
 #[repr(align(64))]
@@ -324,7 +344,7 @@ impl<'cfg, 'tt, 'h> Searcher<'cfg, 'tt, 'h> {
     }
 
     /// The last completed iteration supplies the move if a later one is interrupted.
-    pub(crate) fn iterative_deepening(&mut self) -> Option<Move> {
+    pub(crate) fn iterative_deepening(&mut self) -> Option<SearchResult> {
         let sp = &self.cfg.search_params;
         self.history.params = HistoryParams::from(sp);
         self.nodes = 0;
@@ -360,6 +380,7 @@ impl<'cfg, 'tt, 'h> Searcher<'cfg, 'tt, 'h> {
 
         let root_acc = self.accumulator;
         let mut last_iter_ms = 0;
+        let mut completed_depth = 0;
 
         // .-- Forced Root Move
         // | With one legal move the score cannot change the choice; keep only
@@ -501,6 +522,7 @@ impl<'cfg, 'tt, 'h> Searcher<'cfg, 'tt, 'h> {
 
             self.prev_pv = *self.root_moves[0].pv;
             self.prev_score = score;
+            completed_depth = depth;
             self.print_info(depth, self.prev_score, &self.prev_pv);
 
             let time_ms = self.tm.elapsed().as_millis().max(1);
@@ -512,7 +534,31 @@ impl<'cfg, 'tt, 'h> Searcher<'cfg, 'tt, 'h> {
             }
         }
 
-        Some(self.prev_pv.get(0).unwrap_or(self.root_moves[0].mv))
+        Some(SearchResult {
+            best_move: self.prev_pv.get(0).unwrap_or(self.root_moves[0].mv),
+            depth:     completed_depth,
+            score:     self.prev_score,
+            nodes:     self.nodes,
+            sel_depth: self.sel_depth,
+            pv:        self.prev_pv,
+            history:   std::mem::take(&mut self.pv_history),
+        })
+    }
+
+    pub(crate) fn print_result(&self, result: &SearchResult, nodes: u64) {
+        if self.cfg.limits.silent || !self.cfg.display.post {
+            return;
+        }
+        let data = self.search_info_data(
+            result.depth,
+            result.sel_depth,
+            result.score,
+            &result.pv,
+            &result.history,
+            nodes,
+            tui::ScoreBound::Exact,
+        );
+        tui::print_line(self.cfg.limits.protocol, &data);
     }
 
     // We do negamax instead of minimax because the zero-sum symmetry folds both
@@ -1340,7 +1386,7 @@ impl<'cfg, 'tt, 'h> Searcher<'cfg, 'tt, 'h> {
 
     #[inline]
     fn check_signals(&mut self) -> bool {
-        self.cfg.node_slots[self.cfg.thread_id].store(self.nodes, Ordering::Relaxed);
+        self.cfg.node_slots[self.cfg.thread_id].nodes.store(self.nodes, Ordering::Relaxed);
 
         if self.cfg.stop.load(Ordering::Relaxed)
             || self.tm.is_hard_limit_reached()
@@ -1365,26 +1411,34 @@ impl<'cfg, 'tt, 'h> Searcher<'cfg, 'tt, 'h> {
     // Each thread updates its slot every NODE_CHECK_INTERVAL nodes.
     #[inline(always)]
     fn node_count(&self) -> u64 {
-        self.cfg.node_slots[self.cfg.thread_id].store(self.nodes, Ordering::Relaxed);
-        self.cfg.node_slots.iter().map(|s| s.load(Ordering::Relaxed)).sum()
+        self.cfg.node_slots[self.cfg.thread_id].nodes.store(self.nodes, Ordering::Relaxed);
+        self.cfg.node_slots.iter().map(|slot| slot.nodes.load(Ordering::Relaxed)).sum()
     }
 
     #[cold]
-    fn search_info_data<'a>(&'a self, depth: i32, score: Score, pv: &'a PvLine, bound: tui::ScoreBound) -> tui::SearchInfoData<'a> {
+    fn search_info_data<'a>(
+        &'a self,
+        depth: i32,
+        sel_depth: i32,
+        score: Score,
+        pv: &'a PvLine,
+        history: &'a VecDeque<PvSnapshot>,
+        nodes: u64,
+        bound: tui::ScoreBound,
+    ) -> tui::SearchInfoData<'a> {
         let ms = self.tm.elapsed().as_millis().max(1);
-        let total = self.node_count();
-        let nps = (u128::from(total) * 1000) / ms;
+        let nps = (u128::from(nodes) * 1000) / ms;
         tui::SearchInfoData {
             bound,
             depth,
             score,
             pv,
-            sel_depth: self.sel_depth,
-            nodes: total,
+            sel_depth,
+            nodes,
             nps: u64::try_from(nps).unwrap_or(u64::MAX),
             time_ms: ms,
             hashfull: self.tt.hashfull(),
-            history: &self.pv_history,
+            history,
             board: &self.root_pos,
             display: &self.cfg.display,
         }
@@ -1395,7 +1449,8 @@ impl<'cfg, 'tt, 'h> Searcher<'cfg, 'tt, 'h> {
         if self.cfg.limits.silent || !self.cfg.display.post {
             return;
         }
-        let data = self.search_info_data(depth, score, pv, tui::ScoreBound::Exact);
+        let data =
+            self.search_info_data(depth, self.sel_depth, score, pv, &self.pv_history, self.node_count(), tui::ScoreBound::Exact);
         tui::print_line(self.cfg.limits.protocol, &data);
     }
 
@@ -1404,7 +1459,8 @@ impl<'cfg, 'tt, 'h> Searcher<'cfg, 'tt, 'h> {
         if self.cfg.limits.silent || !self.cfg.display.post || score.is_mate() || self.root_moves[0].pv.len == 0 {
             return;
         }
-        let data = self.search_info_data(depth, score, &self.root_moves[0].pv, bound);
+        let data =
+            self.search_info_data(depth, self.sel_depth, score, &self.root_moves[0].pv, &self.pv_history, self.node_count(), bound);
         tui::print_line(self.cfg.limits.protocol, &data);
     }
 
@@ -1427,7 +1483,15 @@ impl<'cfg, 'tt, 'h> Searcher<'cfg, 'tt, 'h> {
         if self.cfg.limits.silent || self.prev_pv.len == 0 {
             return;
         }
-        let data = self.search_info_data(self.iter_depth, self.prev_score, &self.prev_pv, tui::ScoreBound::Exact);
+        let data = self.search_info_data(
+            self.iter_depth,
+            self.sel_depth,
+            self.prev_score,
+            &self.prev_pv,
+            &self.pv_history,
+            self.node_count(),
+            tui::ScoreBound::Exact,
+        );
         tui::print_pretty_search_info(&data);
     }
 
