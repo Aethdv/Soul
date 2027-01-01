@@ -951,6 +951,12 @@ impl<'cfg, 'tt, 'h> Searcher<'cfg, 'tt, 'h> {
                     }
                     r -= hist / sp.lmr_hist_div;
                 }
+                // Spread helper reductions around main's curve so threads explore distinct subtrees.
+                if self.cfg.thread_id > 0 {
+                    let salt = (self.cfg.thread_id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+                    let mix = self.pos.hash.wrapping_add(u64::from(mv.inner())).wrapping_mul(salt);
+                    r += (mix >> 56) as i32 - 128;
+                }
                 let max_r = (depth - sp.lmr_retained).max(0) * LMR_SCALE;
                 r.clamp(0, max_r) / LMR_SCALE
             } else {
